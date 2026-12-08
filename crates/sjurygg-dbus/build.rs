@@ -1,7 +1,11 @@
 //! Puts the commit of the build in `SJURYGG_COMMIT`: 7 hex digits, `-dirty` when the tree has changes, `unknown`
-//! when git or the repository is not there (a build from a tarball).
+//! when git or the repository is not there (a build from a tarball). A valid `SJURYGG_BUILD_COMMIT` comes first: the
+//! package builds set it from the real checkout, because their build tree has no git history.
 
 use std::process::Command;
+
+#[path = "src/build_commit.rs"]
+mod build_commit;
 
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -15,7 +19,10 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=SJURYGG_BUILD_COMMIT");
+    let from_env = std::env::var("SJURYGG_BUILD_COMMIT").unwrap_or_default();
     let commit = match git(&["rev-parse", "--short=7", "HEAD"]) {
+        _ if build_commit::valid(&from_env) => from_env,
         Some(c) if c.len() == 7 && c.bytes().all(|b| b.is_ascii_hexdigit()) => {
             match git(&["status", "--porcelain"]) {
                 Some(s) if s.is_empty() => c,

@@ -5,16 +5,17 @@
 # 2. A clean container of the same distribution installs them with its package manager. Then sjurygg --version and
 #    sjuryggd --version must run, ldd must find every library of the four programs, and the Kirigami QML module of
 #    sjurygg-qt must be installed.
-# It needs docker. The containers are removed (--rm). The build has no git history, so --version shows "unknown" in
-# place of the commit for deb and rpm. The PKGBUILD clones a git copy of the files, so arch shows a commit, but the
-# Arch package name shows the commit of this checkout (SJURYGG_REV).
+# It needs docker. The containers are removed (--rm). The build trees have no git history of this checkout. Thus the
+# build gets the commit of this checkout in SJURYGG_BUILD_COMMIT (for --version) and, for arch, SJURYGG_REV (for the
+# package name).
 set -eu
 kind="${1:?usage: packages.sh deb|rpm|arch [OUT]}"
 out="${2:-packaging-out/$kind}"
-# The commit of this checkout for the Arch pkgver, for example r412.ga57db6b. "dirty" at the end: the files are not
-# the files of that commit. Read it before mkdir: OUT can be in the checkout.
-rev="r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"
-[ -z "$(git status --porcelain)" ] || rev="$rev.dirty"
+# The commit of this checkout for --version (a57db6b) and the Arch pkgver (r412.ga57db6b). "dirty" at the end: the files
+# are not the files of that commit. Read it before mkdir: OUT can be in the checkout.
+commit=$(git rev-parse --short=7 HEAD)
+rev="r$(git rev-list --count HEAD).g$commit"
+[ -z "$(git status --porcelain)" ] || { rev="$rev.dirty"; commit="$commit-dirty"; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 bins="-p sjuryggd -p sjurygg -p sjurygg-gtk -p sjurygg-qt"
@@ -50,7 +51,8 @@ case "$kind" in
             sed 's|^source=.*|source=(\"sjurygg::git+file:///build\")|' packaging/arch/PKGBUILD > /pkg/PKGBUILD && \
             chown -R b /pkg /out && echo 'b ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/b && \
             cd /pkg && su b -c 'git config --global --add safe.directory /build/.git && \
-            SJURYGG_REV=$rev PKGDEST=/out makepkg -s --noconfirm > /pkg/log 2>&1' || { tail -40 /pkg/log; exit 1; }"
+            SJURYGG_REV=$rev SJURYGG_BUILD_COMMIT=$commit PKGDEST=/out makepkg -s --noconfirm > /pkg/log 2>&1' || \
+            { tail -40 /pkg/log; exit 1; }"
         # -Syu: a partial upgrade of the image breaks libraries (libcrypto.so.4 not found).
         install="pacman -Syu --noconfirm -q > /dev/null && pacman -U --noconfirm /out/*.pkg.tar.zst > /dev/null"
         ;;
@@ -65,8 +67,8 @@ esac
 git ls-files -z -c -o --exclude-standard |
     xargs -0 -r sh -c 'for f do { [ -e "$f" ] || [ -h "$f" ]; } && printf "%s\0" "$f"; done; :' sh |
     tar --null -T - -cf - |
-    docker run --rm -i -v "$out:/out" "$image" sh -c "mkdir /build && cd /build && tar -xf - && $build; rc=\$?; \
-        chown -R $(id -u):$(id -g) /out; exit \$rc"
+    docker run --rm -i -e SJURYGG_BUILD_COMMIT="$commit" -v "$out:/out" "$image" sh -c "mkdir /build && cd /build && \
+        tar -xf - && $build; rc=\$?; chown -R $(id -u):$(id -g) /out; exit \$rc"
 ls "$out"
 # Step 2.
 docker run --rm -v "$out:/out:ro" "$image" sh -c "$install && $check"

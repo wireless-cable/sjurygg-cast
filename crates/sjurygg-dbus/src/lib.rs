@@ -8,6 +8,8 @@ use zbus::{OwnedObjectPath, OwnedVariant, Type};
 pub use sjurygg_core::settings::{AlreadyPlaying as CastMode, Protocol};
 pub use zbus;
 
+#[cfg(test)]
+mod build_commit;
 pub mod peer;
 pub use peer::connect;
 
