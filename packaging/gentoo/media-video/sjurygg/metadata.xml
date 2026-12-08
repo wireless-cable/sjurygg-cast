@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>noreply@users.noreply.github.com</email>
+		<name>The sjurygg authors</name>
+	</maintainer>
+	<use>
+		<flag name="kde">Build sjurygg-qt, the Kirigami player window for KDE Plasma</flag>
+		<flag name="nautilus">Pull in <pkg>dev-python/nautilus-python</pkg> for the "Cast to Device" menu of Nautilus</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">wireless-cable/sjurygg-cast</remote-id>
+	</upstream>
+</pkgmetadata>

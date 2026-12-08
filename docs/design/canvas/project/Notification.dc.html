@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Casting notifications</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#78aeed}a:hover{color:#99c1f1}
+</style>
+</helmet>
+<div style="width: 760px; height: 340px; box-sizing: border-box; background: #18181b; padding: 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; font-family: Cantarell, Inter, system-ui, sans-serif">
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <span style="color: #c0c0c0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em">GNOME Shell</span>
+    <div style="background: #303034; border-radius: 16px; padding: 14px; color: #ffffff; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; gap: 10px; align-items: center">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.6" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+        <div style="display: flex; flex-direction: column">
+          <span style="font-weight: 700; font-size: 14px">Casting to Living Room TV</span>
+          <span style="font-size: 13px; color: #d0d0d0">ep01.mkv · 1 of 3 · 00:12:31 / 01:45:02</span>
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px">
+        <button style="padding: 9px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Pause</button>
+        <button style="padding: 9px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Next</button>
+        <button style="padding: 9px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Stop</button>
+      </div>
+      <span style="font-size: 12px; color: #c0c0c0">Click the notification to open the player window.</span>
+    </div>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px; font-family: 'Noto Sans', system-ui, sans-serif">
+    <span style="color: #c0c0c0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em">KDE Plasma</span>
+    <div style="background: #fcfcfc; border: 1px solid #bcbebf; border-radius: 6px; padding: 12px; color: #232629; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; justify-content: space-between; font-size: 12px; color: #4d4d4d"><span>sjurygg</span><span>now</span></div>
+      <span style="font-weight: 700; font-size: 14px">Casting to Living Room TV</span>
+      <span style="font-size: 13px">ep01.mkv · 1 of 3 · transcoding (VAAPI)</span>
+      <div style="height: 4px; background: #e0e1e2; border-radius: 2px"><div style="width: 12%; height: 4px; background: #3daee9; border-radius: 2px"></div></div>
+      <div style="display: flex; gap: 6px">
+        <button style="padding: 6px 12px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1; color: #232629; font-size: 13px">Pause</button>
+        <button style="padding: 6px 12px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1; color: #232629; font-size: 13px">Next</button>
+        <button style="padding: 6px 12px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1; color: #232629; font-size: 13px">Stop</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":760,"height":340}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

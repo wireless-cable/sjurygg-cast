@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- REQ-FMI-001: the translatable texts of the Thunar custom action (integrations/thunar/sjurygg.uca.xml). xgettext and
+     msgfmt find this file through GETTEXTDATADIRS=po (po/extract.py, packaging/tarball.sh). -->
+<its:rules xmlns:its="http://www.w3.org/2005/11/its" version="2.0">
+  <its:translateRule selector="/*" translate="no"/>
+  <its:translateRule selector="//action/name | //action/description" translate="yes"/>
+</its:rules>

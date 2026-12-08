@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Player window KDE</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#2980b9}a:hover{color:#1d5f8a}
+</style>
+</helmet>
+<div style="width: 520px; height: 680px; box-sizing: border-box; background: #d1d2d3; padding: 20px; font-family: 'Noto Sans', system-ui, sans-serif; color: #232629; font-size: 13px">
+  <div style="background: #fcfcfc; border: 1px solid #bcbebf; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; height: 640px">
+    <div style="height: 34px; display: flex; align-items: center; padding: 0 10px; background: #e3e5e7; border-bottom: 1px solid #bcbebf">
+      <span style="flex-grow: 1; text-align: center">sjurygg — Living Room TV</span>
+      <button aria-label="Close" style="width: 24px; height: 24px; border: 0; background: transparent">✕</button>
+    </div>
+    <div style="height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #eff0f1; border-bottom: 1px solid #d1d2d3">
+      <label for="dev-k">Device:</label>
+      <select id="dev-k" style="padding: 3px"><option>Living Room TV (Google Cast)</option><option>Office monitor (FCast)</option></select>
+      <span style="flex-grow: 1"></span>
+      <button style="padding: 4px 10px; border: 1px solid #bcbebf; border-radius: 3px; background: #fcfcfc">Configure…</button>
+    </div>
+    <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px">
+      <div style="height: 170px; border: 1px solid #d1d2d3; background: #eff0f1; display: flex; align-items: center; justify-content: center; color: #4d4d4d">[thumbnail of ep01.mkv]</div>
+      <div style="display: flex; flex-direction: column; gap: 2px">
+        <span style="font-weight: 700; font-size: 15px">ep01.mkv</span>
+        <span style="color: #4d4d4d">Transcoding: HEVC → H.264 (VAAPI)</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <span>00:12:31</span>
+        <input type="range" aria-label="Position" min="0" max="100" value="12" style="flex-grow: 1">
+        <span>01:45:02</span>
+      </div>
+      <div style="display: flex; gap: 6px; align-items: center">
+        <button aria-label="Previous" style="padding: 6px 10px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1">⏮</button>
+        <button aria-label="Pause" style="padding: 6px 14px; border: 1px solid #3daee9; border-radius: 3px; background: #d6ecf8">⏸ Pause</button>
+        <button aria-label="Next" style="padding: 6px 10px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1">⏭</button>
+        <button aria-label="Stop" style="padding: 6px 10px; border: 1px solid #bcbebf; border-radius: 3px; background: #eff0f1">⏹</button>
+        <span style="flex-grow: 1"></span>
+        <label for="vol-k">Vol</label>
+        <input id="vol-k" type="range" min="0" max="100" value="60" style="width: 90px">
+      </div>
+      <div style="display: flex; gap: 8px; align-items: center">
+        <label for="sub-k">Subtitles:</label>
+        <select id="sub-k" style="padding: 3px"><option>Off</option><option>ep01.de.srt</option><option>English (embedded)</option></select>
+      </div>
+      <div style="border: 1px solid #d1d2d3; display: flex; flex-direction: column">
+        <span style="padding: 6px 8px; background: #eff0f1; font-weight: 700">Queue (3)</span>
+        <span style="padding: 6px 8px; background: #d6ecf8">▶ ep01.mkv</span>
+        <span style="padding: 6px 8px">ep02.mkv</span>
+        <span style="padding: 6px 8px">ep03.mkv</span>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":520,"height":680}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

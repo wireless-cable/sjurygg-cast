@@ -1,0 +1,20 @@
+[package]
+name = "sjurygg-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "GTK4 and libadwaita windows of sjurygg: the device picker"
+
+[lints]
+workspace = true
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+sjurygg-dbus = { path = "../sjurygg-dbus" }
+sjurygg-ui-model = { path = "../sjurygg-ui-model" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+futures-util = { version = "0.3.34", default-features = false }
+gettext-rs = { version = "0.8.0", features = ["gettext-system"] }

@@ -1,0 +1,16 @@
+[package]
+name = "sjurygg-ui-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The toolkit-free logic of the sjurygg player window, for the GTK and the Qt window"
+
+[lints]
+workspace = true
+
+[dependencies]
+sjurygg-dbus = { path = "../sjurygg-dbus" }
+futures-util = { version = "0.3.34", default-features = false }
+tokio = { version = "1.54.1", features = ["sync", "macros", "time"] }

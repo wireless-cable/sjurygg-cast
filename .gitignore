@@ -1,0 +1,7 @@
+/target/
+*.swp
+*.md.tmp
+/sjurygg-*.tar.gz
+# Written by the cxx-qt build (absolute paths of the build).
+.qmlls.ini
+/packaging-out/

@@ -1,0 +1,24 @@
+[package]
+name = "sjurygg-dbus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+sjurygg-core = { path = "../sjurygg-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
+# The socket halves of a peer connection (`peer`).
+async-trait = "0.1.92"
+tokio = { version = "1.54.1", features = ["io-util", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+sjurygg-win = { path = "../sjurygg-win" }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util", "time", "net", "rt", "macros"] }

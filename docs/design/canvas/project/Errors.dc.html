@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Error and status messages</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#78aeed}a:hover{color:#99c1f1}
+</style>
+</helmet>
+<div style="width: 800px; height: 560px; box-sizing: border-box; background: #18181b; padding: 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; font-family: Cantarell, Inter, system-ui, sans-serif; color: #ffffff">
+  <div style="background: #303034; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #ffbe6f; font-weight: 700">FIREWALL</span>
+    <span style="font-weight: 700; font-size: 15px">Living Room TV cannot reach this PC</span>
+    <span style="font-size: 13px; color: #d0d0d0">The TV did not fetch the file within 10 s. Port 47800/tcp is probably blocked by firewalld.</span>
+    <div style="display: flex; gap: 6px; margin-top: auto">
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #3584e4; color: #ffffff; font-size: 13px; font-weight: 700">Open port…</button>
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Details</button>
+    </div>
+    <span style="font-size: 12px; color: #c0c0c0">"Open port…" asks for your password (polkit).</span>
+  </div>
+  <div style="background: #303034; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #99c1f1; font-weight: 700">TRANSCODING</span>
+    <span style="font-weight: 700; font-size: 15px">Converting ep01.mkv for this TV</span>
+    <span style="font-size: 13px; color: #d0d0d0">HEVC 10-bit → H.264 1080p with the GPU (VAAPI). Playback starts in a few seconds.</span>
+    <div style="height: 6px; background: #454549; border-radius: 3px; margin-top: auto"><div style="width: 35%; height: 6px; background: #3584e4; border-radius: 3px"></div></div>
+  </div>
+  <div style="background: #303034; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #f66151; font-weight: 700">DEVICE LOST</span>
+    <span style="font-weight: 700; font-size: 15px">Connection to Office monitor lost</span>
+    <span style="font-size: 13px; color: #d0d0d0">sjurygg tries again 3 times. The queue stays.</span>
+    <div style="display: flex; gap: 6px; margin-top: auto">
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #3584e4; color: #ffffff; font-size: 13px; font-weight: 700">Try again</button>
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Stop</button>
+    </div>
+  </div>
+  <div style="background: #303034; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #f66151; font-weight: 700">CANNOT PLAY</span>
+    <span style="font-weight: 700; font-size: 15px">The TV refused clip.avi</span>
+    <span style="font-size: 13px; color: #d0d0d0">Reason from the TV: LOAD_FAILED. ffmpeg is not installed, so sjurygg cannot convert the file.</span>
+    <div style="display: flex; gap: 6px; margin-top: auto">
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">Skip to next</button>
+      <button style="padding: 8px 12px; border: 0; border-radius: 8px; background: #454549; color: #ffffff; font-size: 13px">How to install ffmpeg</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":800,"height":560}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

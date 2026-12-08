@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TV already playing dialog</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#78aeed}a:hover{color:#99c1f1}
+</style>
+</helmet>
+<div style="width: 520px; height: 360px; box-sizing: border-box; background: #1d1d20; display: flex; align-items: center; justify-content: center; font-family: Cantarell, Inter, system-ui, sans-serif; color: #ffffff">
+  <div role="dialog" aria-labelledby="qd-title" style="width: 400px; background: #36363a; border-radius: 14px; padding: 24px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 6px 24px rgba(0,0,0,0.5)">
+    <h2 id="qd-title" style="margin: 0; font-size: 18px; font-weight: 700; text-align: center">Living Room TV is playing</h2>
+    <p style="margin: 0; font-size: 14px; color: #d0d0d0; text-align: center">ep01.mkv is on the TV. What should happen with the 2 new files?</p>
+    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 14px">
+      <label style="display: flex; gap: 10px; align-items: center; padding: 10px 12px; background: #2a2a2e; border-radius: 8px"><input type="radio" name="qd" checked> Add to the queue</label>
+      <label style="display: flex; gap: 10px; align-items: center; padding: 10px 12px; background: #2a2a2e; border-radius: 8px"><input type="radio" name="qd"> Replace and play now</label>
+    </div>
+    <label style="display: flex; gap: 10px; align-items: center; font-size: 14px"><input type="checkbox" checked> Remember my choice</label>
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+      <button style="padding: 10px; border: 0; border-radius: 8px; background: #4a4a4e; color: #ffffff; font-size: 14px; font-weight: 700">Cancel</button>
+      <button style="padding: 10px; border: 0; border-radius: 8px; background: #3584e4; color: #ffffff; font-size: 14px; font-weight: 700">Send</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":520,"height":360}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

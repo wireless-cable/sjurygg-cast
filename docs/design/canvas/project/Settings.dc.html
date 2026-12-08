@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings GNOME</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#78aeed}a:hover{color:#99c1f1}
+</style>
+</helmet>
+<div style="width: 800px; height: 780px; box-sizing: border-box; background: #18181b; padding: 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; font-family: Cantarell, Inter, system-ui, sans-serif; color: #ffffff; font-size: 13px">
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <span style="color: #c0c0c0; font-size: 12px">A · GNOME Settings › Apps › sjurygg (fixed by GNOME, cannot be extended)</span>
+    <div style="background: #242428; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 6px">
+        <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#78aeed" stroke-width="1.4" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+        <span style="font-weight: 700; font-size: 16px">sjurygg</span>
+        <div style="display: flex; gap: 8px">
+          <button style="padding: 7px 14px; border: 2px solid #78aeed; border-radius: 8px; background: #3584e4; color: #ffffff; font-weight: 700">Open</button>
+          <button style="padding: 7px 14px; border: 0; border-radius: 8px; background: #3a3a3e; color: #ffffff">App Details</button>
+        </div>
+        <span style="color: #c0c0c0; font-size: 12px; text-align: center">"Open" starts sjurygg on its Preferences page →</span>
+      </div>
+      <span style="font-weight: 700">Permissions</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between"><span>Notifications</span><span>On</span></div>
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between; border-top: 1px solid #3a3a3e"><span>Run in Background</span><span>On</span></div>
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between; border-top: 1px solid #3a3a3e"><span>Search</span><span>Off</span></div>
+      </div>
+      <span style="font-weight: 700">General</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between"><span>Files &amp; Links</span><span>video, audio, image ›</span></div>
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between; border-top: 1px solid #3a3a3e"><span>Storage</span><span>12 MB ›</span></div>
+      </div>
+    </div>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <span style="color: #c0c0c0; font-size: 12px">B · sjurygg Preferences (libadwaita, ours)</span>
+    <div style="background: #242428; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+      <span style="font-weight: 700">Playback</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center">Open player window when casting <input type="checkbox"></label>
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #3a3a3e">TV already playing <select style="background: #454549; color: #ffffff; border: 0; border-radius: 6px; padding: 4px"><option>Ask</option><option>Add to queue</option><option>Replace</option></select></label>
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #3a3a3e">Images advance <select style="background: #454549; color: #ffffff; border: 0; border-radius: 6px; padding: 4px"><option>Manually</option><option>After 8 s</option></select></label>
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #3a3a3e">Keep PC awake while playing <input type="checkbox" checked></label>
+      </div>
+      <span style="font-weight: 700">Conversion</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center">Use GPU <select style="background: #454549; color: #ffffff; border: 0; border-radius: 6px; padding: 4px"><option>Automatic (VAAPI)</option><option>CPU only</option></select></label>
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #3a3a3e">Burn in picture subtitles <input type="checkbox"></label>
+      </div>
+      <span style="font-weight: 700">Devices</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between"><span>Living Room TV · max 1080p</span><span>›</span></div>
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between; border-top: 1px solid #3a3a3e"><span>Office monitor · 172.20.140.7</span><span>›</span></div>
+        <button style="padding: 10px 12px; border: 0; border-top: 1px solid #3a3a3e; background: transparent; color: #78aeed; text-align: left">Add device by address or QR…</button>
+      </div>
+      <span style="font-weight: 700">Network</span>
+      <div style="background: #2e2e32; border-radius: 10px; display: flex; flex-direction: column">
+        <label style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center">Streaming port <input type="number" value="47800" style="width: 70px; background: #454549; color: #ffffff; border: 0; border-radius: 6px; padding: 4px"></label>
+        <div style="padding: 10px 12px; display: flex; justify-content: space-between; border-top: 1px solid #3a3a3e"><span>Firewall</span><span style="color: #8ff0a4">port open (firewalld)</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":800,"height":780}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

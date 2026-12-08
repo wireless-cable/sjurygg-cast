@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+# Only in "Open With" lists, not in the app grid: GIO still returns it for the MIME types (checked on GLib 2.88.3).
+NoDisplay=true
+Name=Cast to Device
+GenericName=Cast to TV
+Comment=Play the files on a Google Cast or FCast device
+Icon=video-display
+Exec=sjurygg-gtk --picker %U
+TryExec=sjurygg-gtk
+Terminal=false
+# GIO (GLib 2.88.3) does not match the video/*, audio/* and image/* wildcards. The common concrete types after them
+# put sjurygg in the "Open With" list of GNOME.
+MimeType=video/*;audio/*;image/*;video/x-matroska;video/mp4;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/mp2t;video/ogg;audio/mpeg;audio/flac;audio/ogg;audio/mp4;audio/x-wav;audio/aac;audio/opus;image/jpeg;image/png;image/gif;image/webp;
+Categories=AudioVideo;Video;Player;
+Keywords=cast;chromecast;fcast;TV;
+StartupNotify=true

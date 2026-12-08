@@ -1,0 +1,98 @@
+# cargo-about 0.9.3 config for THIRD-PARTY-LICENSES: the licences of the crates in the four Linux programs and in the
+# Windows build. The workspace crates have publish = false: private.ignore keeps them out. Regenerate with:
+#   sh tools/third-party-licenses.sh
+# The accepted list is the allow list of deny.toml. Keep the two lists the same.
+accepted = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "ISC", "BSD-3-Clause", "Zlib", "Unicode-3.0",
+    "Unlicense", "GPL-3.0-or-later", "LGPL-2.1-or-later"]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# Crates without a licence file in the package, or with one that the scanner does not identify. The text comes from
+# the upstream repository at the commit of the package (.cargo_vcs_info.json), or from the package file.
+# fcast-protocol, fcast-sender-sdk and google-cast-protocol are on gitlab.futo.org, which cargo-about cannot fetch
+# from: about.hbs has their LICENSE text. The repository URL of asn1-rs-impl ends in .git, and the fetch fails: its
+# licence is the one of asn1-rs, which has the same repository.
+
+# The cxx-qt crates and clang-format (KDAB): LICENSES/MIT.txt has no copyright line. about.hbs has it.
+[cxx-qt.clarify]
+license = "MIT OR Apache-2.0"
+git = [
+    { path = "LICENSES/MIT.txt", license = "MIT", checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0" },
+    { path = "LICENSES/Apache-2.0.txt", license = "Apache-2.0", checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff" },
+]
+
+[cxx-qt-gen.clarify]
+license = "MIT OR Apache-2.0"
+git = [
+    { path = "LICENSES/MIT.txt", license = "MIT", checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0" },
+    { path = "LICENSES/Apache-2.0.txt", license = "Apache-2.0", checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff" },
+]
+
+[cxx-qt-lib.clarify]
+license = "MIT OR Apache-2.0"
+git = [
+    { path = "LICENSES/MIT.txt", license = "MIT", checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0" },
+    { path = "LICENSES/Apache-2.0.txt", license = "Apache-2.0", checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff" },
+]
+
+[cxx-qt-macro.clarify]
+license = "MIT OR Apache-2.0"
+git = [
+    { path = "LICENSES/MIT.txt", license = "MIT", checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0" },
+    { path = "LICENSES/Apache-2.0.txt", license = "Apache-2.0", checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff" },
+]
+
+[clang-format.clarify]
+license = "MIT OR Apache-2.0"
+files = [
+    { path = "LICENSES/MIT.txt", license = "MIT", checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0" },
+    { path = "LICENSES/Apache-2.0.txt", license = "Apache-2.0", checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff" },
+]
+
+[flatbuffers.clarify]
+license = "Apache-2.0"
+git = [
+    { path = "LICENSE", checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
+]
+
+# The ring workaround of cargo-about has the files of ring 0.16. Without this, the licence texts come from the
+# headers of 20 source files.
+[ring.clarify]
+license = "Apache-2.0 AND ISC"
+files = [
+    { path = "LICENSE-other-bits", license = "ISC", checksum = "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f" },
+    { path = "LICENSE-BoringSSL", license = "Apache-2.0", checksum = "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d" },
+]
+
+[sync_wrapper.clarify]
+license = "Apache-2.0"
+files = [
+    { path = "LICENSE", checksum = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594" },
+]
+
+# The package has no .cargo_vcs_info.json. The commit is the tag 0.3.0 of winapi-rs, the release with the 0.4.0
+# target crates.
+[winapi-x86_64-pc-windows-gnu.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "d8290fc406c8e390101dd225f7ec506848fc86ce"
+git = [
+    { path = "LICENSE-MIT", license = "MIT", checksum = "5b19674a1db628a475850a131956ed49521b744e3dda8f5a94141f9aba681219" },
+    { path = "LICENSE-APACHE", license = "Apache-2.0", checksum = "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1" },
+]
+
+# The licence files are indented. The scanner does not identify them.
+[windows-sys.clarify]
+license = "MIT OR Apache-2.0"
+files = [
+    { path = "license-mit", license = "MIT", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+    { path = "license-apache-2.0", license = "Apache-2.0", checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b" },
+]
+
+[windows-link.clarify]
+license = "MIT OR Apache-2.0"
+files = [
+    { path = "license-mit", license = "MIT", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+    { path = "license-apache-2.0", license = "Apache-2.0", checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b" },
+]

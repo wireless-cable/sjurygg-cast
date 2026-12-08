@@ -1,0 +1,41 @@
+[package]
+name = "sjurygg-qt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Qt 6 and Kirigami windows of sjurygg for KDE Plasma: the player window (REQ-UI-011), the preferences (REQ-SET-001) and the queue dialog (REQ-CST-021)"
+
+# Not the workspace lints: the cxx-qt bridge macro makes `unsafe extern "C++"` blocks, and `forbid` cannot be lifted
+# for one module. `deny` here, and only the bridge module in src/player.rs allows it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Linux only. Nothing in this file keeps it out of a Windows build: the Windows build excludes it with
+# `--exclude sjurygg-qt`, as it excludes sjurygg-gtk (ARCHITECTURE.md section 2.2).
+[dependencies]
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_full"] }
+futures-util = { version = "0.3.34", default-features = false }
+gettext-rs = { version = "0.8.0", features = ["gettext-system"] }
+sjurygg-dbus = { path = "../sjurygg-dbus" }
+sjurygg-ui-model = { path = "../sjurygg-ui-model" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy", "service", "object-manager"] }
+
+[features]
+# Integration tests that need a private D-Bus bus (tests/self_check.rs).
+it = []
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "time"] }
+
+[build-dependencies]
+cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }

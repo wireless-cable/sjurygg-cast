@@ -1,0 +1,56 @@
+# Copyright (C) The sjurygg authors
+# The AUR packages sjurygg-git and sjurygg-kde-git (REQ-PKG-003). They build the main branch. There is no release yet.
+# packaging/ci/packages.sh runs makepkg in a container.
+pkgbase=sjurygg-git
+pkgname=(sjurygg-git sjurygg-kde-git)
+pkgver=0.1.0pre1.r0.g0000000
+pkgrel=1
+pkgdesc="Cast local files to Google Cast and FCast devices"
+arch=(x86_64 aarch64)
+url="https://github.com/wireless-cable/sjurygg-cast"
+# The licenses of the crates for Linux, as in the Gentoo ebuild.
+license=(GPL-3.0-or-later Apache-2.0 'Apache-2.0 WITH LLVM-exception' BSD-3-Clause ISC MIT Unicode-3.0 Zlib)
+# cxx-qt-build links the Qt object files with lld, mold or gold.
+makedepends=(cargo git gettext gtk4 libadwaita lld qt6-base qt6-declarative)
+# The C and C++ objects (ring, cxx-qt) must not be GCC LTO objects: rustc links them, and the link fails. The release
+# build has no debug information, so no -debug package.
+options=(!lto !debug)
+source=("sjurygg::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+    cd sjurygg
+    # packaging/ci/packages.sh sets SJURYGG_REV: its git copy has only one throwaway commit.
+    printf '%s.%s' "$(sh packaging/version.sh arch)" \
+        "${SJURYGG_REV:-r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)}"
+}
+
+build() {
+    cd sjurygg
+    cargo build --release --locked -p sjuryggd -p sjurygg -p sjurygg-gtk -p sjurygg-qt
+}
+
+package_sjurygg-git() {
+    # bwrap is the sandbox of ffmpeg and ffprobe (REQ-ARC-007, MUST). ffmpeg has the epoch 2; Arch ships 2:9.1, which
+    # fixes CVE-2026-70632 and CVE-2026-125244.
+    depends=(bubblewrap dbus gcc-libs glib2 glibc gtk4 libadwaita)
+    optdepends=('ffmpeg>=2:9.1: convert the files that the receiver cannot play'
+        'nautilus-python: the "Cast to Device" menu of Nautilus'
+        'nemo-python: the "Cast to Device" menu of Nemo'
+        'python-caja: the "Cast to Device" menu of Caja')
+    provides=(sjurygg)
+    conflicts=(sjurygg)
+    cd sjurygg
+    sh packaging/stage.sh "$pkgdir" target/release
+    rm "$pkgdir/usr/bin/sjurygg-qt"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/sjurygg" LICENSE COPYRIGHT THIRD-PARTY-LICENSES
+}
+
+package_sjurygg-kde-git() {
+    pkgdesc="KDE Plasma windows of sjurygg: the player window, the preferences and the queue dialog"
+    depends=(sjurygg-git gcc-libs glibc kirigami qqc2-desktop-style qt6-base qt6-declarative)
+    provides=(sjurygg-kde)
+    conflicts=(sjurygg-kde)
+    cd sjurygg
+    install -Dm755 target/release/sjurygg-qt "$pkgdir/usr/bin/sjurygg-qt"
+}

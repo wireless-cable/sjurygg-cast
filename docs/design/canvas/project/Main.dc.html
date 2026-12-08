@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nautilus Cast to Device menu</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#1c71d8}a:hover{color:#1a5fb4}
+</style>
+</helmet>
+<div style="width: 720px; height: 480px; box-sizing: border-box; background: #242424; font-family: Cantarell, Inter, system-ui, sans-serif; color: #ffffff; position: relative; overflow: hidden">
+  <div style="height: 46px; background: #303030; display: flex; align-items: center; padding: 0 16px; gap: 12px; border-bottom: 1px solid #1e1e1e">
+    <span style="font-weight: 700; font-size: 14px">Videos</span>
+    <span style="font-size: 13px; color: #c0c0c0">~/Videos/Holiday</span>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; padding: 24px">
+    <div style="display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; border-radius: 8px; background: #3584e4">
+      <div style="width: 64px; height: 48px; background: #555; border-radius: 4px"></div>
+      <span style="font-size: 12px">ep01.mkv</span>
+    </div>
+    <div style="display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; border-radius: 8px; background: #3584e4">
+      <div style="width: 64px; height: 48px; background: #555; border-radius: 4px"></div>
+      <span style="font-size: 12px">ep02.mkv</span>
+    </div>
+    <div style="display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px">
+      <div style="width: 64px; height: 48px; background: #555; border-radius: 4px"></div>
+      <span style="font-size: 12px">ep03.mkv</span>
+    </div>
+    <div style="display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px">
+      <div style="width: 64px; height: 48px; background: #555; border-radius: 4px"></div>
+      <span style="font-size: 12px">beach.jpg</span>
+    </div>
+  </div>
+  <div style="position: absolute; left: 150px; top: 120px; width: 230px; background: #383838; border-radius: 12px; padding: 6px; box-shadow: 0 4px 16px rgba(0,0,0,0.5); display: flex; flex-direction: column; font-size: 14px">
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Open With Videos</button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Open With…</button>
+    <div style="height: 1px; background: #4a4a4a; margin: 4px 0"></div>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px; background: #4a4a4a; display: flex; justify-content: space-between">Cast to Device <span aria-hidden="true">›</span></button>
+    <div style="height: 1px; background: #4a4a4a; margin: 4px 0"></div>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Cut</button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Copy</button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Rename…</button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Move to Trash</button>
+  </div>
+  <div style="position: absolute; left: 384px; top: 210px; width: 290px; background: #383838; border-radius: 12px; padding: 6px; box-shadow: 0 4px 16px rgba(0,0,0,0.5); display: flex; flex-direction: column; font-size: 14px">
+    <span style="padding: 6px 12px; font-size: 12px; color: #c0c0c0">2 files · found on this network</span>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px; background: #4a4a4a; display: flex; justify-content: space-between">Living Room TV <span style="color: #c0c0c0; font-size: 12px">Google Cast · playing</span></button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px; display: flex; justify-content: space-between">Office monitor <span style="color: #c0c0c0; font-size: 12px">FCast</span></button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px; display: flex; justify-content: space-between">Kitchen speaker <span style="color: #c0c0c0; font-size: 12px">Google Cast</span></button>
+    <div style="height: 1px; background: #4a4a4a; margin: 4px 0"></div>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px">Add device by address or QR…</button>
+    <button style="all: unset; padding: 8px 12px; border-radius: 6px; color: #c0c0c0">Searching…</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":480}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

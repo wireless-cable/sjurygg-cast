@@ -1,0 +1,22 @@
+# Files with translatable text (REQ-L10N-001). po/extract.py reads them: .rs and .qml with its own reader, .py,
+# .desktop and .uca.xml with xgettext.
+crates/sjurygg-dbus/src/lib.rs
+crates/sjurygg-gtk/src/main.rs
+crates/sjurygg-gtk/src/model.rs
+crates/sjurygg-gtk/src/player.rs
+crates/sjurygg-ui-model/src/firewall.rs
+crates/sjurygg-ui-model/src/lib.rs
+crates/sjurygg-gtk/src/prefs.rs
+crates/sjurygg-ui-model/src/prefs.rs
+crates/sjurygg-qt/src/player.rs
+crates/sjurygg-qt/qml/Main.qml
+crates/sjurygg-qt/qml/PrefsWindow.qml
+crates/sjurygg-qt/qml/QueueWindow.qml
+crates/sjurygg-qt/src/prefs.rs
+crates/sjurygg-gtk/src/queue_dialog.rs
+crates/sjurygg-ui-model/src/queue.rs
+crates/sjuryggd/src/notify.rs
+crates/sjuryggd/src/servicemenu.rs
+integrations/nautilus/sjurygg.py
+integrations/desktop/io.github.wireless_cable.Sjurygg.Picker.desktop
+integrations/thunar/sjurygg.uca.xml

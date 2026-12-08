@@ -1,0 +1,17 @@
+<!-- REQ-FMI-030: the Thunar custom action "Cast to Device". Put the <action> element in the <actions> element of
+     ~/.config/Thunar/uca.xml. The action opens the device picker. The tarball has this file with the translated
+     names (share/sjurygg.uca.xml, REQ-FMI-001). -->
+<action>
+	<icon>video-display</icon>
+	<name>Cast to Device</name>
+	<submenu></submenu>
+	<unique-id>sjurygg-cast-to-device</unique-id>
+	<command>sjurygg-gtk --picker %F</command>
+	<description>Play the files on a Google Cast or FCast device</description>
+	<range></range>
+	<patterns>*</patterns>
+	<directories/>
+	<audio-files/>
+	<image-files/>
+	<video-files/>
+</action>

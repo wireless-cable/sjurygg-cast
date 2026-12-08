@@ -1,0 +1,21 @@
+[package]
+name = "fake-cast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Scripted Google Cast receiver on localhost, for tests"
+
+[dependencies]
+castv2 = { path = "../castv2" }
+prost = "0.14"
+serde_json = "1"
+tokio = { version = "1", features = ["net", "io-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "rt", "macros"] }

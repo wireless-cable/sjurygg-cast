@@ -1,0 +1,39 @@
+[package]
+name = "sjurygg-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The one crate with `unsafe`. The other crates keep `unsafe_code = "forbid"`.
+# The launcher of the ffmpeg sandbox (B5 on Windows). It goes next to sjuryggd.exe.
+[[bin]]
+name = "sjurygg-sandbox"
+path = "src/bin/sjurygg-sandbox.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["net"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { version = "1", features = ["net", "rt", "macros"] }

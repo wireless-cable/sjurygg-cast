@@ -1,0 +1,4 @@
+# D-Bus activation of sjuryggd (REQ-ARC-002). install.sh puts the path of its bin folder in Exec.
+[D-BUS Service]
+Name=io.github.wireless_cable.Sjurygg
+Exec=/usr/bin/sjuryggd

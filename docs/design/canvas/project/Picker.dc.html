@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Device picker window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#78aeed}a:hover{color:#99c1f1}
+@keyframes pk-spin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div style="width: 1240px; height: 520px; box-sizing: border-box; background: #18181b; padding: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; font-family: Cantarell, Inter, system-ui, sans-serif; color: #ffffff">
+
+  <!-- A: devices found. Keyboard focus on the first device row: Enter casts. -->
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #99c1f1; font-weight: 700">A · DEVICES FOUND (START STATE)</span>
+    <div role="dialog" aria-labelledby="pk-a-title" style="height: 420px; background: #222226; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 4px 16px rgba(0,0,0,0.5)">
+      <div style="height: 46px; background: #2e2e32; display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0">
+        <div style="display: flex; flex-direction: column; align-items: center">
+          <span id="pk-a-title" style="font-weight: 700; font-size: 14px">Cast to Device</span>
+          <span style="font-size: 12px; color: #a0a0a4">2 files</span>
+        </div>
+        <span aria-label="Close" style="position: absolute; right: 10px; width: 24px; height: 24px; border-radius: 12px; background: #3a3a3e; display: flex; align-items: center; justify-content: center; font-size: 12px">✕</span>
+      </div>
+      <div style="padding: 12px 12px; display: flex; flex-direction: column; gap: 8px">
+        <span style="font-weight: 700; font-size: 14px; padding: 0 2px">Found on this network</span>
+        <div role="list" style="background: #36363a; border-radius: 12px; overflow: hidden; font-size: 14px">
+          <div role="listitem" style="padding: 9px 12px; display: flex; flex-direction: column; outline: 2px solid #78aeed; outline-offset: -2px; border-radius: 12px 12px 0 0; border-bottom: 1px solid #2a2a2e">
+            <span>Kitchen speaker</span><span style="font-size: 12px; color: #a0a0a4">Google Cast</span>
+          </div>
+          <div role="listitem" style="padding: 9px 12px; display: flex; flex-direction: column; border-bottom: 1px solid #2a2a2e">
+            <span>Office monitor</span><span style="font-size: 12px; color: #a0a0a4">FCast</span>
+          </div>
+          <div role="listitem" style="padding: 9px 12px; display: flex; flex-direction: column">
+            <span>Living Room TV</span><span style="font-size: 12px; color: #a0a0a4">Google Cast · playing</span>
+          </div>
+        </div>
+        <div style="height: 10px"></div>
+        <div style="background: #36363a; border-radius: 12px; padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 14px">
+          <span style="flex: 1; color: #a0a0a4">Add device by address or QR…</span>
+          <span title="Open QR code image…" style="width: 28px; height: 28px; border-radius: 6px; background: #45454a; display: flex; align-items: center; justify-content: center; font-size: 13px">▦</span>
+        </div>
+        <span style="font-size: 12px; color: #a0a0a4; padding: 0 2px">IP address, host name or fcast:// link</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- B: no device yet. -->
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #99c1f1; font-weight: 700">B · NO DEVICE YET</span>
+    <div role="dialog" aria-labelledby="pk-b-title" style="height: 420px; background: #222226; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 4px 16px rgba(0,0,0,0.5)">
+      <div style="height: 46px; background: #2e2e32; display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0">
+        <div style="display: flex; flex-direction: column; align-items: center">
+          <span id="pk-b-title" style="font-weight: 700; font-size: 14px">Cast to Device</span>
+          <span style="font-size: 12px; color: #a0a0a4">ep01.mkv</span>
+        </div>
+        <span aria-label="Close" style="position: absolute; right: 10px; width: 24px; height: 24px; border-radius: 12px; background: #3a3a3e; display: flex; align-items: center; justify-content: center; font-size: 12px">✕</span>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px">
+        <span style="font-weight: 700; font-size: 14px; padding: 0 2px">Found on this network</span>
+        <div style="background: #36363a; border-radius: 12px; padding: 14px 12px; display: flex; align-items: center; gap: 10px; font-size: 14px; color: #a0a0a4">
+          <span aria-hidden="true" style="width: 14px; height: 14px; border: 2px solid #5a5a5e; border-top-color: #a0a0a4; border-radius: 50%; animation: pk-spin 1s linear infinite"></span>
+          Searching…
+        </div>
+        <div style="height: 10px"></div>
+        <div style="background: #36363a; border-radius: 12px; padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 14px; outline: 2px solid #78aeed; outline-offset: -2px">
+          <span style="flex: 1; color: #a0a0a4">Add device by address or QR…</span>
+          <span style="width: 28px; height: 28px; border-radius: 6px; background: #45454a; display: flex; align-items: center; justify-content: center; font-size: 13px">▦</span>
+        </div>
+        <span style="font-size: 12px; color: #a0a0a4; padding: 0 2px">IP address, host name or fcast:// link</span>
+        <span style="font-size: 12px; color: #c0c0c0; margin-top: 16px">With no device row, the focus starts in the Add field.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- C: the daemon does not answer. The banner stays until the daemon answers. -->
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <span style="font-size: 12px; color: #ffbe6f; font-weight: 700">C · SERVICE DOES NOT ANSWER</span>
+    <div role="dialog" aria-labelledby="pk-c-title" style="height: 420px; background: #222226; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 4px 16px rgba(0,0,0,0.5)">
+      <div style="height: 46px; background: #2e2e32; display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0">
+        <div style="display: flex; flex-direction: column; align-items: center">
+          <span id="pk-c-title" style="font-weight: 700; font-size: 14px">Cast to Device</span>
+          <span style="font-size: 12px; color: #a0a0a4">2 files</span>
+        </div>
+        <span aria-label="Close" style="position: absolute; right: 10px; width: 24px; height: 24px; border-radius: 12px; background: #3a3a3e; display: flex; align-items: center; justify-content: center; font-size: 12px">✕</span>
+      </div>
+      <div role="status" style="background: #2a3a52; padding: 10px 12px; display: flex; align-items: center; gap: 10px; font-size: 13px">
+        <span style="flex: 1">sjurygg does not answer. Start the sjurygg service, then try again.</span>
+        <button style="padding: 6px 10px; border: 0; border-radius: 8px; background: #3584e4; color: #ffffff; font-size: 13px; font-weight: 700">Try Again</button>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; opacity: 0.5">
+        <span style="font-weight: 700; font-size: 14px; padding: 0 2px">Found on this network</span>
+        <div style="background: #36363a; border-radius: 12px; padding: 14px 12px; font-size: 14px; color: #a0a0a4">No devices</div>
+        <div style="height: 10px"></div>
+        <div style="background: #36363a; border-radius: 12px; padding: 14px 12px; font-size: 14px; color: #a0a0a4">Add device by address or QR…</div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1240,"height":520}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
