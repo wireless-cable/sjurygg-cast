@@ -101,6 +101,8 @@ pub trait Backend: Sized + Send + 'static {
         cfg: &castv2::Config,
     ) -> impl Future<Output = Result<Self, CastError>> + Send;
     fn load(&mut self, item: &PlayItem) -> impl Future<Output = Result<(), CastError>> + Send;
+    /// REQ-WEB-050: starts the YouTube app of the device and returns its screen ID. Only Google Cast has it.
+    fn youtube_screen(&mut self) -> impl Future<Output = Result<String, CastError>> + Send;
     fn pause(&mut self) -> impl Future<Output = Result<(), CastError>> + Send;
     fn resume(&mut self) -> impl Future<Output = Result<(), CastError>> + Send;
     fn seek(&mut self, seconds: f64) -> impl Future<Output = Result<(), CastError>> + Send;
@@ -155,6 +157,34 @@ pub struct CastBackend {
     /// `media` at the last LOAD: after a LOAD, an IDLE status or an end of this session or older is of the item
     /// before, also when no status of the new item came yet (an image plays at once after the LOAD).
     loaded: Option<i64>,
+    /// The app that the client joined: the Default Media Receiver or YouTube (REQ-WEB-050).
+    app: &'static str,
+    /// An event that `switch` read from the channel and must not drop.
+    held: Option<castv2::Event>,
+}
+
+impl CastBackend {
+    /// Starts `app` on the device when another app runs. The statuses of the old app that wait in the channel are
+    /// dropped: its media session IDs are not those of the new app.
+    async fn switch(&mut self, app: &'static str) -> Result<(), CastError> {
+        if self.app == app {
+            return Ok(());
+        }
+        // `launch_app` leaves the old app first: after a failed launch, no app is joined, and the next item must
+        // launch its app again.
+        self.app = "";
+        self.client.launch_app(app).await?;
+        self.app = app;
+        (self.playing, self.media, self.loaded) = (None, None, None);
+        while self.held.is_none() {
+            match self.raw.try_recv() {
+                Ok(castv2::Event::Status(_) | castv2::Event::Ended { .. }) => {}
+                Ok(e) => self.held = Some(e),
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Backend for CastBackend {
@@ -170,6 +200,8 @@ impl Backend for CastBackend {
             playing: None,
             media: None,
             loaded: None,
+            app: castv2::MEDIA_RECEIVER,
+            held: None,
         })
     }
 
@@ -191,9 +223,15 @@ impl Backend for CastBackend {
                 .collect(),
             active_track: item.text_track.as_ref().map(|t| t.id),
         };
+        self.switch(castv2::MEDIA_RECEIVER).await?;
         self.playing = None;
         self.loaded = self.media;
         self.client.load(&media).await
+    }
+
+    async fn youtube_screen(&mut self) -> Result<String, CastError> {
+        self.switch(castv2::YOUTUBE_APP).await?;
+        self.client.mdx_screen_id().await
     }
 
     async fn pause(&mut self) -> Result<(), CastError> {
@@ -227,7 +265,7 @@ impl Backend for CastBackend {
         loop {
             let next = self.playing.as_ref().map(|(_, at)| next_tick(at.elapsed()));
             tokio::select! {
-                e = self.raw.recv() => {
+                e = async { match self.held.take() { Some(e) => Some(e), None => self.raw.recv().await } } => {
                     let e = e?;
                     // `(id, idle)`: only an IDLE status or an end can end an item, so only these meet the LOAD floor.
                     // A receiver that keeps the id after a LOAD still reaches Playing.
@@ -555,6 +593,12 @@ impl Backend for FCastBackend {
             }
         }
         Ok(())
+    }
+
+    async fn youtube_screen(&mut self) -> Result<String, CastError> {
+        Err(CastError::Protocol(
+            "an FCast receiver has no YouTube app".into(),
+        ))
     }
 
     async fn pause(&mut self) -> Result<(), CastError> {

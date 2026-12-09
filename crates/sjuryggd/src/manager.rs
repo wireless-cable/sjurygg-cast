@@ -30,6 +30,12 @@ struct Live {
     /// The fingerprint of the device when the session started. The session connects with it (REQ-DSC-012).
     fp: Option<String>,
     zone: crate::dbus_api::FirewallZone,
+    protocol: Protocol,
+}
+
+/// REQ-WEB-090: FCast has no YouTube app yet.
+pub(crate) fn no_youtube() -> Error {
+    Error::Unsupported("an FCast device cannot play a YouTube video (REQ-WEB-090)".into())
 }
 
 /// The wait for the session to take a `Cast`, and for an ending session to reach `Stopped` or `Failed`.
@@ -112,7 +118,14 @@ pub async fn run(
     }) = rx.recv().await
     {
         live.retain(|_, l| running(l));
+        let youtube = files
+            .iter()
+            .any(|f| f.web.as_ref().is_some_and(|w| w.youtube.is_some()));
         if let Some(l) = live.get(&device.id) {
+            if youtube && l.protocol == Protocol::Fcast {
+                let _ = reply.send(Err(no_youtube()));
+                continue;
+            }
             if !takes_append(&device, l.fp.as_deref()) {
                 let _ = reply.send(Err(Error::InvalidArgument(format!(
                     "the fingerprint of {} changed; stop the session first",
@@ -128,6 +141,7 @@ pub async fn run(
                     status: l.status.clone(),
                     errors: None,
                     zone: l.zone.clone(),
+                    state: Some(l.state.clone()),
                 }));
                 continue;
             }
@@ -138,6 +152,10 @@ pub async fn run(
             live.remove(&device.id);
         }
         let target = match target(&device).await {
+            Ok(t) if youtube && t.protocol == Protocol::Fcast => {
+                let _ = reply.send(Err(no_youtube()));
+                continue;
+            }
             Ok(t) => t,
             Err(e) => {
                 let _ = reply.send(Err(e));
@@ -162,9 +180,14 @@ pub async fn run(
             // One encoder test per daemon, again only when the setting changes (REQ-MED-012).
             tools = tools.for_gpu(s.gpu);
             cfg.tools = tools.clone();
+            #[cfg(test)]
+            {
+                cfg.lounge = lock(&shared.lounge).clone();
+            }
             cfg
         };
         next_id += 1;
+        let protocol = target.protocol;
         let s = sessions::spawn(target, files, http.clone(), cfg);
         #[cfg(unix)]
         if let Some(bus) = &desktop.mpris {
@@ -209,6 +232,7 @@ pub async fn run(
             status,
             fp: device.fingerprint.clone(),
             zone: zone.clone(),
+            protocol,
         };
         let _ = reply.send(Ok(SessionHandle {
             id: l.id,
@@ -217,6 +241,7 @@ pub async fn run(
             status: l.status.clone(),
             errors: Some(errors),
             zone,
+            state: Some(l.state.clone()),
         }));
         live.insert(device.id, l);
     }
@@ -633,6 +658,7 @@ mod it {
         dir: tempfile::TempDir,
         client: zbus::Connection,
         p: Daemon1Proxy<'static>,
+        shared: Arc<Shared>,
     }
 
     async fn daemon() -> Result<Daemon, Box<dyn std::error::Error>> {
@@ -650,7 +676,7 @@ mod it {
         tokio::spawn(run(rx, shared.clone(), Http::new(0), desktop));
         let conn = crate::dbus_api::serve(
             zbus::connection::Builder::address(bus.address.as_str()),
-            shared,
+            shared.clone(),
             tx,
         )
         .await?;
@@ -664,6 +690,7 @@ mod it {
             dir,
             client,
             p,
+            shared,
         })
     }
 
@@ -973,6 +1000,115 @@ mod it {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(players, "", "the player goes with the session");
+        Ok(())
+    }
+
+    /// IT-WEB-050: `CastYouTube` checks its arguments, refuses an FCast device with `Unsupported`, gives
+    /// `YouTubeUnavailable` when the fake `youtube.com` refuses, and else returns the session when the YouTube app
+    /// plays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_web_050_cast_youtube() -> R {
+        use sjurygg_dbus::Error as E;
+        use std::collections::HashMap;
+        use zbus::zvariant::Variant;
+        let d = daemon().await?;
+        let p = &d.p;
+        let none = HashMap::<&str, Variant<'_>>::new;
+        let fcast = p.add_device("fcast://127.0.0.1:46899").await?;
+        let r = p.cast_youtube("dQw4w9WgXcQ", none(), &fcast, "ask").await;
+        assert!(matches!(r, Err(E::Unsupported(_))), "{r:?}");
+        let r = p.cast_youtube("dQw4w9WgXc", none(), &fcast, "ask").await;
+        assert!(matches!(r, Err(E::InvalidArgument(_))), "{r:?}");
+        let bad = HashMap::from([("page_url", Variant::from("https://a.b/"))]);
+        let r = p.cast_youtube("dQw4w9WgXcQ", bad, &fcast, "ask").await;
+        assert!(matches!(r, Err(E::InvalidArgument(_))), "{r:?}");
+        let r = p.cast_youtube("dQw4w9WgXcQ", none(), &fcast, "later").await;
+        assert!(matches!(r, Err(E::InvalidArgument(_))), "{r:?}");
+
+        // A device without the YouTube app: the call gives Unsupported, also with mode ask.
+        let fake = FakeCast::start().await?;
+        let id = p
+            .add_device(&format!("cast://127.0.0.1:{}", fake.addr()?.port()))
+            .await?;
+        let call = p.cast_youtube("dQw4w9WgXcQ", none(), &id, "ask");
+        let device = async {
+            let mut peer = accept(&fake).await?;
+            expect(&mut peer, "CLOSE").await?;
+            let m = expect(&mut peer, "LAUNCH").await?;
+            let refused = serde_json::json!({"type": "LAUNCH_ERROR", "reason": "NOT_FOUND"});
+            peer.reply(&m, refused).await?;
+            Ok::<_, std::io::Error>(peer)
+        };
+        let (r, peer) = tokio::join!(call, device);
+        let _peer = peer?;
+        assert!(
+            matches!(&r, Err(E::Unsupported(t)) if t.contains("NOT_FOUND")),
+            "{r:?}"
+        );
+        p.remove_device(&id).await?;
+
+        for refuse in [true, false] {
+            // The happy case refuses the second bind: the replace below with the same video.
+            let (web, lounge) =
+                crate::youtube::tests::fake_lounge_from(if refuse { 0 } else { 1 }).await?;
+            *lock(&d.shared.lounge) = Some(Arc::new(lounge));
+            let fake = FakeCast::start().await?;
+            let id = p
+                .add_device(&format!("cast://127.0.0.1:{}", fake.addr()?.port()))
+                .await?;
+            let opts = HashMap::from([
+                ("title", Variant::from("Song")),
+                ("start", Variant::from(30.0)),
+            ]);
+            let call = p.cast_youtube("dQw4w9WgXcQ", opts, &id, "ask");
+            let device = async {
+                let mut peer = accept(&fake).await?;
+                peer.youtube_launch("screen-1").await?;
+                if !refuse {
+                    peer.send(
+                        castv2::NS_MEDIA,
+                        fake_cast::YT_TRANSPORT_ID,
+                        "*",
+                        media_status(1, "PLAYING", None),
+                    )
+                    .await?;
+                }
+                Ok::<_, std::io::Error>(peer)
+            };
+            let (r, peer) = tokio::join!(call, device);
+            let mut peer = peer?;
+            if refuse {
+                assert!(
+                    matches!(&r, Err(E::YouTubeUnavailable(t)) if t == crate::youtube::UNAVAILABLE),
+                    "{r:?}"
+                );
+                assert!(!format!("{r:?}").contains("tok-secret"));
+                assert_eq!(web.heads().len(), 2);
+            } else {
+                let s = session(&d.client, r?.as_str()).await?;
+                wait_state(&s, "playing").await?;
+                assert_eq!(s.queue().await?, ["Song"]);
+                assert!(web.heads()[2].contains("req0_currentTime=30&"));
+                // The same video again with replace, on the session that plays it: the call sees the new item
+                // fail, also with the same video ID.
+                let call = p.cast_youtube("dQw4w9WgXcQ", none(), &id, "replace");
+                let device = async {
+                    let m = expect(&mut peer, "getMdxSessionStatus").await?;
+                    let answer = serde_json::json!({"type": "mdxSessionStatus", "data": {"screenId": "screen-1"}});
+                    peer.send(
+                        castv2::NS_MDX,
+                        fake_cast::YT_TRANSPORT_ID,
+                        &m.source,
+                        answer,
+                    )
+                    .await
+                };
+                let (r, sent) = tokio::join!(call, device);
+                sent?;
+                assert!(matches!(&r, Err(E::YouTubeUnavailable(_))), "{r:?}");
+            }
+            p.remove_device(&id).await?;
+        }
         Ok(())
     }
 

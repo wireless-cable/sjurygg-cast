@@ -137,6 +137,9 @@ pub struct SessionConfig {
     pub key_changed: Option<String>,
     /// The HTTP client of web casts. `None`: the one of the daemon, with the system roots (tests set their own).
     pub web: Option<Arc<crate::webfetch::Fetcher>>,
+    /// Tests only: the fake `youtube.com` of REQ-WEB-050. `None`: `www.youtube.com`.
+    #[cfg(test)]
+    pub lounge: Option<Arc<crate::youtube::Lounge>>,
 }
 
 /// An IDLE ERROR this long or less before the end of the item counts as its normal end.
@@ -173,6 +176,8 @@ impl SessionConfig {
             stall_limit: STALL_LIMIT,
             key_changed: None,
             web: None,
+            #[cfg(test)]
+            lounge: None,
         }
     }
 }
@@ -759,6 +764,12 @@ impl<B: Backend> Actor<B> {
         self.image = false;
         self.image_deadline = None;
         self.fetch_deadline = None;
+        // REQ-WEB-050: the device gets a YouTube video from YouTube, never from the HTTP server of sjurygg.
+        let youtube = self
+            .queue
+            .current()
+            .and_then(|q| q.web.as_ref())
+            .is_some_and(|w| w.youtube.is_some());
         // Commands still get through while the file is probed and the device loads it (Stop at once).
         let Some(mut cmds) = self.cmds.take() else {
             return;
@@ -794,7 +805,7 @@ impl<B: Backend> Actor<B> {
             return;
         };
         // REQ-NET-011: after a load, the device must connect. After one connection the port is open: no more checks.
-        if r.is_ok() && self.lease.as_ref().is_some_and(|l| !l.reached()) {
+        if r.is_ok() && !youtube && self.lease.as_ref().is_some_and(|l| !l.reached()) {
             self.fetch_deadline = Some(Instant::now() + self.cfg.fetch_wait);
         }
         match r {
@@ -812,14 +823,15 @@ impl<B: Backend> Actor<B> {
                 // device never connected, the probable cause is the firewall: the item error becomes
                 // `FetchBlocked`, not "the TV cannot play this format". The state goes to ItemError as for any
                 // failed item, so the queue goes on.
-                let blocked = matches!(why, Err(CastError::LoadFailed(_) | CastError::Timeout))
-                    .then(|| {
-                        self.lease
-                            .as_ref()
-                            .filter(|l| !l.reached())
-                            .map(|l| l.addr())
-                    })
-                    .flatten();
+                let blocked = (!youtube
+                    && matches!(why, Err(CastError::LoadFailed(_) | CastError::Timeout)))
+                .then(|| {
+                    self.lease
+                        .as_ref()
+                        .filter(|l| !l.reached())
+                        .map(|l| l.addr())
+                })
+                .flatten();
                 let why = clean(why.unwrap_or_else(|e| e.to_string()));
                 self.reason = Some(match blocked {
                     Some(addr) => {
@@ -928,6 +940,15 @@ impl<B: Backend> Actor<B> {
         title: String,
         start: f64,
     ) -> Result<(), Result<String, CastError>> {
+        // The start of the call for the first load; the position of the device for a reload.
+        let at = if start > 0.0 {
+            start
+        } else {
+            web.start.unwrap_or(0.0)
+        };
+        if let Some(video) = &web.youtube {
+            return self.load_youtube(video, at).await;
+        }
         let fetcher = match self.cfg.web.clone() {
             Some(f) => f,
             None => crate::webfetch::shared().map_err(|e| Ok(e.to_string()))?,
@@ -936,12 +957,6 @@ impl<B: Backend> Actor<B> {
             .lease
             .as_ref()
             .ok_or_else(|| Ok("the HTTP server is closed".to_owned()))?;
-        // The start of the call for the first load; the position of the device for a reload.
-        let at = if start > 0.0 {
-            start
-        } else {
-            web.start.unwrap_or(0.0)
-        };
         let relay = crate::webrelay::Relay::new(web, fetcher);
         let mime = relay.mime();
         self.web_fail = Some(relay.last_fail());
@@ -963,6 +978,48 @@ impl<B: Backend> Actor<B> {
         self.offset = 0.0;
         let b = self.backend.as_mut().ok_or(Err(CastError::Closed))?;
         b.load(&item).await.map_err(Err)
+    }
+
+    /// REQ-WEB-050: the YouTube app of the device plays `video` from `at` seconds. A failure of the lounge interface
+    /// is the item error [`crate::youtube::UNAVAILABLE`]; the log has the step.
+    async fn load_youtube(
+        &mut self,
+        video: &str,
+        at: f64,
+    ) -> Result<(), Result<String, CastError>> {
+        (
+            self.published,
+            self.hls,
+            self.image,
+            self.duration,
+            self.offset,
+        ) = (None, None, false, None, 0.0);
+        self.tracks.clear();
+        #[cfg(test)]
+        let lounge = self.cfg.lounge.clone();
+        #[cfg(not(test))]
+        let lounge = None;
+        let lounge = match lounge {
+            Some(l) => l,
+            None => Arc::new(crate::youtube::Lounge::production().map_err(Ok)?),
+        };
+        let b = self.backend.as_mut().ok_or(Err(CastError::Closed))?;
+        let steps = async {
+            let screen = b.youtube_screen().await.map_err(Err)?;
+            lounge.play(&screen, video, at).await.map_err(|why| {
+                tracing::info!("YouTube lounge failed: {why}");
+                Ok(crate::youtube::UNAVAILABLE.to_owned())
+            })
+        };
+        tokio::time::timeout(crate::youtube::DEADLINE, steps)
+            .await
+            .unwrap_or_else(|_| {
+                tracing::info!(
+                    "YouTube: the app and the lounge did not answer in {} s",
+                    crate::youtube::DEADLINE.as_secs()
+                );
+                Err(Ok(crate::youtube::UNAVAILABLE.to_owned()))
+            })
     }
 
     fn on_backend(&mut self, e: Option<BackendEvent>) {
@@ -5231,6 +5288,131 @@ pub(crate) mod it {
         .await?;
         let st = until(&mut s, "Stopped", |s| s.state.is_terminal()).await?;
         assert_eq!((st.state, st.error), (State::Stopped, None));
+        Ok(())
+    }
+
+    /// IT-WEB-050 (session part): a YouTube item starts the YouTube app, gives the screen ID to the fake
+    /// `youtube.com`, and reports the state and position of the app. Stop stops the media and closes the app. A
+    /// refused lounge request is the item error [`crate::youtube::UNAVAILABLE`] and no `FetchBlocked`.
+    #[tokio::test]
+    async fn it_web_050_youtube_item() -> io::Result<()> {
+        use fake_cast::{YT_SESSION_ID, YT_TRANSPORT_ID, receiver_status};
+        for refuse in [false, true] {
+            let (web, lounge) = crate::youtube::tests::fake_lounge(refuse).await?;
+            let o = HashMap::from([("start".to_owned(), zbus::OwnedVariant::from(12.5f64))]);
+            let item =
+                crate::youtube::check("dQw4w9WgXcQ", o).map_err(|e| err(format!("{e:?}")))?;
+            let fake = FakeCast::start().await?;
+            let target = Target {
+                name: "fake".into(),
+                protocol: Protocol::Cast,
+                addr: fake.addr()?,
+                txt: HashMap::new(),
+            };
+            let mut cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
+            cfg.lounge = Some(Arc::new(lounge));
+            cfg.fetch_wait = Duration::from_millis(200);
+            let item = QueueItem {
+                path: PathBuf::new(),
+                title: item.title.clone(),
+                web: Some(Arc::new(item)),
+            };
+            let mut s = spawn(target, vec![item], Http::new(0), cfg);
+            let mut peer = accept(&fake).await?;
+            peer.youtube_launch("screen-1").await?;
+            if refuse {
+                let e = next_error(&mut s).await?;
+                assert_eq!(
+                    (e.kind, e.reason.as_str()),
+                    (SessionError::ItemFailed, crate::youtube::UNAVAILABLE)
+                );
+                let st = until(&mut s, "the end", |s| s.state.is_terminal()).await?;
+                assert_eq!(st.end, Some("item_failed"));
+                assert_eq!(web.heads().len(), 2);
+                continue;
+            }
+            peer.send(
+                NS_MEDIA,
+                YT_TRANSPORT_ID,
+                "*",
+                media_status_at(1, "PLAYING", 12.5, 1.0),
+            )
+            .await?;
+            let st = until(&mut s, "Playing", |s| s.state == State::Playing).await?;
+            assert!((12.5..14.0).contains(&st.position), "{}", st.position);
+            let heads = web.heads();
+            assert!(heads[0].ends_with("screen_ids=screen-1"), "{heads:?}");
+            assert!(heads[2].contains("req0_videoId=dQw4w9WgXcQ&"), "{heads:?}");
+            assert!(heads[2].contains("req0_currentTime=12.5&"), "{heads:?}");
+            // The HTTP server of sjurygg is not used: no FetchBlocked after the fetch time.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(s.state.borrow().error, None);
+
+            s.commands.send(SessionCommand::Stop).await.map_err(err)?;
+            let m = expect(&mut peer, "STOP").await?;
+            assert_eq!(m.destination, YT_TRANSPORT_ID);
+            peer.reply(&m, media_status(1, "IDLE", Some("CANCELLED")))
+                .await?;
+            let m = expect(&mut peer, "STOP").await?;
+            assert_eq!(
+                (m.destination.as_str(), &m.payload["sessionId"]),
+                ("receiver-0", &json!(YT_SESSION_ID))
+            );
+            peer.reply(&m, receiver_status(&[])).await?;
+            let st = until(&mut s, "Stopped", |s| s.state.is_terminal()).await?;
+            assert_eq!((st.state, st.end), (State::Stopped, Some("stopped")));
+        }
+        Ok(())
+    }
+
+    /// IT-WEB-050: the device cannot start the YouTube app (LAUNCH_ERROR). The item fails, and the next item of the
+    /// queue starts the Default Media Receiver again and plays.
+    #[tokio::test]
+    async fn it_web_050_failed_youtube_launch_then_a_file() -> io::Result<()> {
+        use fake_cast::{SESSION_ID, launch_status, receiver_status};
+        let dir = tempfile::tempdir()?;
+        let files = media(dir.path(), &["after.mp4"])?;
+        let (_web, lounge) = crate::youtube::tests::fake_lounge(false).await?;
+        let yt = crate::youtube::check("dQw4w9WgXcQ", HashMap::new())
+            .map_err(|e| err(format!("{e:?}")))?;
+        let mut queue = vec![QueueItem {
+            path: PathBuf::new(),
+            title: yt.title.clone(),
+            web: Some(Arc::new(yt)),
+        }];
+        queue.extend(items(files));
+        let fake = FakeCast::start().await?;
+        let target = Target {
+            name: "fake".into(),
+            protocol: Protocol::Cast,
+            addr: fake.addr()?,
+            txt: HashMap::new(),
+        };
+        let mut cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
+        cfg.lounge = Some(Arc::new(lounge));
+        let mut s = spawn(target, queue, Http::new(0), cfg);
+        let mut peer = accept(&fake).await?;
+        expect(&mut peer, "CLOSE").await?;
+        let m = expect(&mut peer, "LAUNCH").await?;
+        assert_eq!(m.payload["appId"], castv2::YOUTUBE_APP);
+        peer.reply(&m, json!({"type": "LAUNCH_ERROR", "reason": "NOT_FOUND"}))
+            .await?;
+        let e = next_error(&mut s).await?;
+        assert_eq!((e.kind, e.item), (SessionError::ItemFailed, Some(0)));
+        let m = expect(&mut peer, "LAUNCH").await?;
+        assert_eq!(m.payload["appId"], castv2::MEDIA_RECEIVER);
+        peer.reply(&m, launch_status(&m)).await?;
+        peer.reply(
+            &m,
+            receiver_status(&[(castv2::MEDIA_RECEIVER, SESSION_ID, TRANSPORT_ID)]),
+        )
+        .await?;
+        expect(&mut peer, "CONNECT").await?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "after.mp4");
+        peer.reply(&m, media_status(1, "PLAYING", None)).await?;
+        let st = until(&mut s, "Playing", |s| s.state == State::Playing).await?;
+        assert_eq!(st.current, Some(1));
         Ok(())
     }
 }

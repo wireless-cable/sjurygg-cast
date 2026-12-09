@@ -3,7 +3,7 @@
 # packaging/ci/packages.sh runs makepkg in a container.
 pkgbase=sjurygg-git
 pkgname=(sjurygg-git sjurygg-kde-git)
-pkgver=1.0.0.r0.g0000000
+pkgver=1.1.0.r0.g0000000
 pkgrel=1
 pkgdesc="Cast local files to Google Cast and FCast devices"
 arch=(x86_64 aarch64)

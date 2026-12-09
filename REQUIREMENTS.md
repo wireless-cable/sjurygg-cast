@@ -606,7 +606,8 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > fails, the cast fails with an error that says that YouTube casts can stop working without notice.
 > **Acceptance:** DT-WEB-050 on a real Google Cast device, with approval (REQ-TST-030). A fake `youtube.com`
 > that refuses the request gives the error.
-> **Tests:** (planned) DT-WEB-050, (planned) IT-WEB-050
+> **Tests:** DT-WEB-050, `ut_web_050_arguments`, `ut_web_050_lounge_requests`, `it_web_050_youtube_item`,
+> `it_web_050_failed_youtube_launch_then_a_file`, `it_web_050_cast_youtube`
 > **Rationale:** The interface is undocumented and can change without notice. The requirement is SHOULD for this reason.
 
 ### 9.6 The queue question

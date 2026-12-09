@@ -48,6 +48,7 @@ mod transcode;
 mod webfetch;
 mod webrelay;
 mod weburl;
+mod youtube;
 
 use std::process::ExitCode;
 

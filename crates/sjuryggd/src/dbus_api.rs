@@ -17,7 +17,7 @@ use sjurygg_dbus::{
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::devices::{Device, Registry, manual_id, parse_manual, same_endpoint};
-use crate::sessions::{CastMode as QueueMode, QueueItem, SessionCommand};
+use crate::sessions::{CastMode as QueueMode, QueueItem, SessionCommand, SessionState};
 use crate::settings::{Store, set_key, set_limit};
 
 /// What `dbus_api` sends to the session manager.
@@ -49,6 +49,8 @@ pub struct SessionHandle {
     pub errors: Option<mpsc::Receiver<(String, Vec<String>)>>,
     /// The firewalld zone of the last `FetchBlocked` of the session, when "Open Port" can open it (REQ-NET-010).
     pub zone: FirewallZone,
+    /// The state of the session task, for the wait of `CastYouTube`. `None` in tests with a fake manager.
+    pub state: Option<watch::Receiver<SessionState>>,
 }
 
 /// See [`SessionHandle::zone`].
@@ -70,6 +72,9 @@ pub struct Shared {
     pub peers: Peers,
     /// firewalld (REQ-NET-010). Not set on Windows.
     pub firewall: std::sync::OnceLock<Arc<crate::system::Firewall>>,
+    /// Tests only: the fake `youtube.com` for new sessions (REQ-WEB-050).
+    #[cfg(test)]
+    pub lounge: Mutex<Option<Arc<crate::youtube::Lounge>>>,
 }
 
 /// The connections of the daemon (ARCHITECTURE.md §4). Unix: one, the session bus. Windows: one peer connection for
@@ -174,6 +179,8 @@ impl Shared {
             live: Mutex::new(HashMap::new()),
             peers: Peers::default(),
             firewall: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            lounge: Mutex::new(None),
         })
     }
 }
@@ -363,7 +370,7 @@ impl Daemon1 {
         skipped: usize,
         mode: CastMode,
         conn: &Connection,
-    ) -> Result<OwnedObjectPath, Error> {
+    ) -> Result<(OwnedObjectPath, Option<watch::Receiver<SessionState>>), Error> {
         let playing = lock(&self.shared.live).contains_key(&device_id);
         let mode = match mode {
             CastMode::Ask => lock(&self.shared.settings).get().already_playing,
@@ -374,6 +381,8 @@ impl Daemon1 {
             (CastMode::Replace, true) => QueueMode::Replace,
             _ => QueueMode::Append,
         };
+        // An item that joins the end of a queue that plays does not play now.
+        let now = !(playing && mode == QueueMode::Append);
         let unavailable = || Error::Unavailable("sessions".into());
         // The session connects with this key. The FCast backend connects a target with a key only after the TLS
         // handshake proved the key (REQ-DSC-012).
@@ -388,6 +397,7 @@ impl Daemon1 {
         };
         self.sessions.send(cmd).await.map_err(|_| unavailable())?;
         let handle = answer.await.map_err(|_| unavailable())??;
+        let state = handle.state.clone().filter(|_| now);
         // ponytail: the notification of REQ-FMI-002 comes with the system module. Until then, a log line.
         if handle.skipped > 0 {
             tracing::info!(
@@ -434,8 +444,54 @@ impl Daemon1 {
             ));
             emit_devices_changed(&self.shared.peers).await;
         }
-        OwnedObjectPath::try_from(path).map_err(Error::ZBus)
+        Ok((OwnedObjectPath::try_from(path).map_err(Error::ZBus)?, state))
     }
+}
+
+/// The longest wait of `CastYouTube` for the YouTube app to take the video. After it, the call returns the session.
+/// It stays below the 25 s default time limit of a D-Bus call, and above [`crate::youtube::DEADLINE`].
+const YOUTUBE_WAIT: std::time::Duration = std::time::Duration::from_secs(23);
+
+/// REQ-WEB-050: waits until the session plays `item`, or `item` failed, or the session ended, at most
+/// [`YOUTUBE_WAIT`]. `item` is the one queue item of this call: the session keeps the same `Arc`. A failure of the
+/// lounge interface gives `YouTubeUnavailable`, another failure of the item `Unsupported` with the reason.
+async fn youtube_error(
+    mut state: watch::Receiver<SessionState>,
+    item: &Arc<crate::weburl::WebItem>,
+) -> Option<Error> {
+    use sjurygg_core::session::{SessionError, State as S};
+    let at = |s: &SessionState, i: Option<usize>| {
+        i.and_then(|i| s.queue.get(i))
+            .and_then(|q| q.web.as_ref())
+            .is_some_and(|w| Arc::ptr_eq(w, item))
+    };
+    let failed = |s: &SessionState| {
+        s.error
+            .as_ref()
+            .filter(|e| e.kind == SessionError::ItemFailed && at(s, e.item))
+            .map(|e| e.reason.clone())
+    };
+    let done = tokio::time::timeout(
+        YOUTUBE_WAIT,
+        state.wait_for(|s| {
+            failed(s).is_some()
+                || s.state.is_terminal()
+                || at(s, s.current)
+                    && matches!(s.state, S::Playing | S::Paused { .. } | S::Buffering)
+        }),
+    )
+    .await;
+    let why = match done {
+        Ok(Ok(s)) => failed(&s)?,
+        _ => return None,
+    };
+    Some(if why == crate::youtube::UNAVAILABLE {
+        Error::YouTubeUnavailable(why)
+    } else {
+        Error::Unsupported(format!(
+            "the device could not play the YouTube video: {why}"
+        ))
+    })
 }
 
 #[interface(name = "io.github.wireless_cable.Sjurygg.Daemon1")]
@@ -473,6 +529,7 @@ impl Daemon1 {
             .map_err(|e| Error::Unavailable(e.to_string()))??;
         self.enqueue(device, device_id, files, skipped, mode, conn)
             .await
+            .map(|(p, _)| p)
     }
 
     /// REQ-WEB-001: a web video (sjurygg2go). `kind`: `file` or `hls`. `headers`: REQ-WEB-030. `options`:
@@ -500,7 +557,49 @@ impl Daemon1 {
             title: web.title.clone(),
             web: Some(std::sync::Arc::new(web)),
         }];
-        self.enqueue(device, device_id, files, 0, mode, conn).await
+        self.enqueue(device, device_id, files, 0, mode, conn)
+            .await
+            .map(|(p, _)| p)
+    }
+
+    /// REQ-WEB-050: a YouTube video on a Google Cast device (sjurygg2go). `options`: `title` (s), `start` (d).
+    /// `mode` and `AskUser` as in `CastUrl`. When the item plays now, the call waits until the YouTube app took it:
+    /// a failure of the lounge interface gives `YouTubeUnavailable`. FCast gives `Unsupported`.
+    #[zbus(name = "CastYouTube")]
+    async fn cast_youtube(
+        &self,
+        video_id: String,
+        options: HashMap<String, OwnedVariant>,
+        device_id: String,
+        mode: String,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<OwnedObjectPath, Error> {
+        let mode = parse_cast_mode(&mode)
+            .ok_or_else(|| Error::InvalidArgument(format!("mode {mode:?}")))?;
+        let device = lock(&self.shared.registry)
+            .get(&device_id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownDevice(device_id.clone()))?;
+        let web = Arc::new(crate::youtube::check(&video_id, options)?);
+        // Before the queue choice: an FCast device never asks the user. A manual device with no protocol is
+        // checked in the manager, after the probe.
+        if device.protocol == Some(sjurygg_core::settings::Protocol::Fcast) {
+            return Err(crate::manager::no_youtube());
+        }
+        let files = vec![QueueItem {
+            path: PathBuf::new(),
+            title: web.title.clone(),
+            web: Some(web.clone()),
+        }];
+        let (path, state) = self
+            .enqueue(device, device_id, files, 0, mode, conn)
+            .await?;
+        if let Some(s) = state
+            && let Some(e) = youtube_error(s, &web).await
+        {
+            return Err(e);
+        }
+        Ok(path)
     }
 
     async fn add_device(
@@ -1924,6 +2023,7 @@ pub(crate) mod it {
                 status: status_rx,
                 errors: None,
                 zone: FirewallZone::default(),
+                state: None,
             }));
             call.await??;
             if state != first {
@@ -2178,6 +2278,7 @@ pub(crate) mod it {
             status: status_rx,
             errors: None,
             zone: FirewallZone::default(),
+            state: None,
         }));
         let path = call.await??;
 
@@ -2381,6 +2482,7 @@ pub(crate) mod it {
             status: status_rx,
             errors: None,
             zone: FirewallZone::default(),
+            state: None,
         }));
         let path = call.await??;
         let s = Session1Proxy::builder(&f.client).path(path).build().await?;
@@ -2444,6 +2546,7 @@ pub(crate) mod it {
             status: status_rx,
             errors: None,
             zone: FirewallZone::default(),
+            state: None,
         }));
         first.await??;
         assert!(p.list_devices().await?[0].playing);
@@ -2544,6 +2647,7 @@ pub(crate) mod it {
             status: status_rx,
             errors: Some(err_rx),
             zone: FirewallZone::default(),
+            state: None,
         }));
         let path = call.await??;
         assert_eq!(path.as_str(), session_path(7));
@@ -2618,6 +2722,7 @@ pub(crate) mod it {
             status: status_tx.subscribe(),
             errors: None,
             zone: FirewallZone::default(),
+            state: None,
         }));
         assert_eq!(call.await??.as_str(), session_path(7));
 

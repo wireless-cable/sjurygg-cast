@@ -223,6 +223,10 @@ impl Fetcher {
     }
 
     fn with(roots: RootCertStore, resolve: Arc<dyn Resolve>) -> io::Result<Self> {
+        // ponytail: rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange).
+        // The aws-lc-rs provider has it, but it needs cmake and a C toolchain. Before a move, make sure
+        // that the Windows cross-build still works.
+        #[allow(deprecated)]
         let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(io::Error::other)?
@@ -287,12 +291,77 @@ impl Fetcher {
         .map_err(|_| FetchError::Timeout)?
     }
 
+    /// REQ-WEB-050: one POST of a form to a public host, without redirects, in the time limit of a request.
+    /// Returns the status and at most `max` bytes of the body.
+    pub async fn post_form(
+        &self,
+        url: &WebUrl,
+        headers: &[(&'static str, &str)],
+        form: String,
+        max: usize,
+    ) -> Result<(StatusCode, Vec<u8>), FetchError> {
+        use http_body_util::BodyExt;
+        tokio::time::timeout(HEAD_LIMIT, async {
+            let mut req = Request::post(url.uri.path_and_query().map_or("/", |p| p.as_str()))
+                .header(
+                    HOST,
+                    url.uri
+                        .authority()
+                        .map_or(url.host.as_str(), |a| a.as_str()),
+                )
+                .header("content-type", "application/x-www-form-urlencoded");
+            for (n, v) in headers {
+                req = req.header(*n, *v);
+            }
+            let req = req
+                .body(http_body_util::Full::new(hyper::body::Bytes::from(form)))
+                .map_err(|_| FetchError::Refused("the request does not build"))?;
+            let r = self.exchange(url, false, req).await?;
+            let status = r.status();
+            let body = http_body_util::Limited::new(r.into_body(), max)
+                .collect()
+                .await
+                .map_err(|_| FetchError::Refused("the answer is too long or broken"))?;
+            Ok((status, body.to_bytes().to_vec()))
+        })
+        .await
+        .map_err(|_| FetchError::Timeout)?
+    }
+
     async fn once(
         &self,
         item: &WebItem,
         url: &WebUrl,
         range: Option<&HeaderValue>,
         private: bool,
+    ) -> Result<Response<Incoming>, FetchError> {
+        let mut req = Request::get(url.uri.path_and_query().map_or("/", |p| p.as_str()));
+        let host = url
+            .uri
+            .authority()
+            .map_or(url.host.as_str(), |a| a.as_str());
+        req = req.header(HOST, host);
+        // REQ-WEB-030: the headers only to the origin of the video (scheme, host and port).
+        if same_origin(url, &item.url) {
+            for (n, v) in &item.headers.0 {
+                req = req.header(n, v);
+            }
+        }
+        if let Some(r) = range {
+            req = req.header(RANGE, r);
+        }
+        let req = req
+            .body(http_body_util::Full::default())
+            .map_err(|_| FetchError::Refused("the request does not build"))?;
+        self.exchange(url, private, req).await
+    }
+
+    /// Connects to a checked address of the host of `url` and sends `req`.
+    async fn exchange(
+        &self,
+        url: &WebUrl,
+        private: bool,
+        req: Request<Body>,
     ) -> Result<Response<Incoming>, FetchError> {
         let addrs = self.resolve.lookup(bare(&url.host), url.port).await?;
         let allowed = |c: Class| c == Class::Public || (private && c == Class::Private);
@@ -311,24 +380,6 @@ impl Fetcher {
             }
         }
         let tcp = tcp?;
-        let mut req = Request::get(url.uri.path_and_query().map_or("/", |p| p.as_str()));
-        let host = url
-            .uri
-            .authority()
-            .map_or(url.host.as_str(), |a| a.as_str());
-        req = req.header(HOST, host);
-        // REQ-WEB-030: the headers only to the origin of the video (scheme, host and port).
-        if same_origin(url, &item.url) {
-            for (n, v) in &item.headers.0 {
-                req = req.header(n, v);
-            }
-        }
-        if let Some(r) = range {
-            req = req.header(RANGE, r);
-        }
-        let req = req
-            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
-            .map_err(|_| FetchError::Refused("the request does not build"))?;
         if url.https {
             let name = ServerName::try_from(bare(&url.host).to_owned())
                 .map_err(|_| FetchError::Tls("not a valid server name"))?;
@@ -344,10 +395,9 @@ impl Fetcher {
     }
 }
 
-async fn send<T>(
-    io: T,
-    req: Request<http_body_util::Empty<hyper::body::Bytes>>,
-) -> Result<Response<Incoming>, FetchError>
+type Body = http_body_util::Full<hyper::body::Bytes>;
+
+async fn send<T>(io: T, req: Request<Body>) -> Result<Response<Incoming>, FetchError>
 where
     T: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -730,6 +780,21 @@ pub(crate) mod tests {
             }
             buf.extend_from_slice(&b[..n]);
         }
+        // A POST body (REQ-WEB-050) is part of the recorded head.
+        let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+        let len = text
+            .split("\r\n")
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let head_len = text.find("\r\n\r\n").map_or(0, |i| i + 4);
+        while buf.len() < head_len + len {
+            let n = s.read(&mut b).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&b[..n]);
+        }
         let head = String::from_utf8_lossy(&buf).into_owned();
         let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
         heads
@@ -1036,6 +1101,10 @@ pub(crate) mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/webtls");
         let cert = std::fs::read(dir.join(format!("{name}.der")))?;
         let key = std::fs::read(dir.join(format!("{name}.key.der")))?;
+        // ponytail: rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange).
+        // The aws-lc-rs provider has it, but it needs cmake and a C toolchain. Before a move, make sure
+        // that the Windows cross-build still works.
+        #[allow(deprecated)]
         let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_safe_default_protocol_versions()
             .and_then(|b| {

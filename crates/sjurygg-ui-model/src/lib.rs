@@ -21,6 +21,8 @@ pub fn explain(e: &Error, tr: impl Fn(&str) -> String) -> String {
         Error::UnknownDevice(_) => tr("The device is gone. Pick another device."),
         // UrlRefused: only sjurygg2go calls CastUrl, the windows never get it.
         Error::InvalidArgument(a) | Error::UrlRefused(a) => format!("{}: {a}", tr("Not valid")),
+        // Only sjurygg2go calls CastYouTube. The text is fixed English.
+        Error::YouTubeUnavailable(a) | Error::Unsupported(a) => a.clone(),
         Error::NotManual(_) => tr("The device was found on the network."),
         Error::SettingsFile(_) => tr("The settings file is not valid. Fix or remove it."),
         Error::Unavailable(_) | Error::ZBus(_) => tr(NOT_RUNNING),

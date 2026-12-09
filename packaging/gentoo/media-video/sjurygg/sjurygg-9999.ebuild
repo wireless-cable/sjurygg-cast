@@ -50,7 +50,10 @@ BDEPEND="
 
 src_unpack() {
 	git-r3_src_unpack
+	# cargo_live_src_unpack runs cargo fetch in the current folder, so start it in the source tree.
+	pushd "${S}" >/dev/null || die
 	cargo_live_src_unpack
+	popd >/dev/null || die
 }
 
 src_compile() {

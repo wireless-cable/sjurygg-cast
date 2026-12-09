@@ -219,6 +219,12 @@ pub enum Error {
     SettingsFile(String),
     /// A daemon part does not answer. Argument: which part.
     Unavailable(String),
+    /// `CastYouTube` (REQ-WEB-050): the YouTube lounge interface refused or failed. Argument: a fixed English text
+    /// that says that YouTube casts can stop working without notice. Never a token.
+    YouTubeUnavailable(String),
+    /// The device cannot do this, for example `CastYouTube` to an FCast device (REQ-WEB-090). Argument: why, in
+    /// English.
+    Unsupported(String),
 }
 
 #[proxy(
@@ -239,6 +245,16 @@ pub trait Daemon1 {
         url: &str,
         kind: &str,
         headers: std::collections::HashMap<&str, &str>,
+        options: std::collections::HashMap<&str, zbus::Variant<'_>>,
+        device_id: &str,
+        mode: &str,
+    ) -> Result<OwnedObjectPath, Error>;
+    /// REQ-WEB-050 (sjurygg2go): `video_id` is 11 characters of `A-Z a-z 0-9 _ -`; `options`: `title` (s),
+    /// `start` (d). Google Cast only.
+    #[zbus(name = "CastYouTube")]
+    fn cast_youtube(
+        &self,
+        video_id: &str,
         options: std::collections::HashMap<&str, zbus::Variant<'_>>,
         device_id: &str,
         mode: &str,
@@ -810,6 +826,14 @@ mod tests {
         assert_eq!(
             Error::AskUser.name().as_str(),
             format!("{APP_ID}.Error.AskUser")
+        );
+        assert_eq!(
+            Error::YouTubeUnavailable(String::new()).name().as_str(),
+            format!("{APP_ID}.Error.YouTubeUnavailable")
+        );
+        assert_eq!(
+            Error::Unsupported(String::new()).name().as_str(),
+            format!("{APP_ID}.Error.Unsupported")
         );
         assert_eq!(session_path(3), format!("{DAEMON_PATH}/session/3"));
     }

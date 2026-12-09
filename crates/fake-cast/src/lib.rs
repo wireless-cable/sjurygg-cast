@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use castv2::frame::{self, CastMessage};
-use castv2::{NS_CONNECTION, NS_HEARTBEAT, NS_RECEIVER};
+use castv2::{NS_CONNECTION, NS_HEARTBEAT, NS_MDX, NS_RECEIVER, YOUTUBE_APP};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -23,6 +23,9 @@ use tokio_rustls::server::TlsStream;
 
 pub const SESSION_ID: &str = "session-1";
 pub const TRANSPORT_ID: &str = "transport-1";
+/// The session and transport of the YouTube app (REQ-WEB-050).
+pub const YT_SESSION_ID: &str = "session-yt";
+pub const YT_TRANSPORT_ID: &str = "transport-yt";
 const RECV_LIMIT: Duration = Duration::from_secs(5);
 
 static CERT: &[u8] = include_bytes!("cert.der");
@@ -35,6 +38,10 @@ pub const CERT_FP: &str = "i/gyw3q0WpQyAqbEetLBw4VnxslBpfd+2tOC+cnvFKc=";
 /// A TLS server with the certificate, also for a fake FCast v4 receiver.
 pub fn tls_acceptor() -> io::Result<TlsAcceptor> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY.to_vec()));
+    // ponytail: rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange).
+    // The aws-lc-rs provider has it, but it needs cmake and a C toolchain. Before a move, make sure
+    // that the Windows cross-build still works.
+    #[allow(deprecated)]
     let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
         .and_then(|b| {
@@ -219,6 +226,36 @@ impl Peer {
         }
         self.reply(&m, receiver_status(&[])).await?;
         Ok(m)
+    }
+
+    /// The switch to the YouTube app after [`Self::handshake`] (REQ-WEB-050): CLOSE to [`TRANSPORT_ID`], LAUNCH of
+    /// `233637DE` (answered with [`YT_SESSION_ID`] and [`YT_TRANSPORT_ID`]), CONNECT to its transport, and
+    /// `getMdxSessionStatus`, answered with `screen` and without a request ID.
+    pub async fn youtube_launch(&mut self, screen: &str) -> io::Result<()> {
+        let c = self.expect("CLOSE").await?;
+        if c.destination != TRANSPORT_ID {
+            return Err(bad(format!("CLOSE to the wrong place: {c:?}")));
+        }
+        let launch = self.expect("LAUNCH").await?;
+        if launch.payload["appId"] != YOUTUBE_APP {
+            return Err(bad(format!("not the YouTube app: {launch:?}")));
+        }
+        self.reply(&launch, launch_status(&launch)).await?;
+        self.reply(
+            &launch,
+            receiver_status(&[(YOUTUBE_APP, YT_SESSION_ID, YT_TRANSPORT_ID)]),
+        )
+        .await?;
+        let c = self.expect("CONNECT").await?;
+        if c.destination != YT_TRANSPORT_ID {
+            return Err(bad(format!("CONNECT to the wrong place: {c:?}")));
+        }
+        let m = self.expect("getMdxSessionStatus").await?;
+        if m.namespace != NS_MDX || m.destination != YT_TRANSPORT_ID {
+            return Err(bad(format!("not an mdx request to the app: {m:?}")));
+        }
+        let answer = json!({"type": "mdxSessionStatus", "data": {"screenId": screen}});
+        self.send(NS_MDX, YT_TRANSPORT_ID, &m.source, answer).await
     }
 
     /// Sends a `RECEIVER_STATUS` without a request ID, as the device does after a change.

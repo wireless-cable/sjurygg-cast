@@ -229,8 +229,11 @@ offers "Open port…": sjurygg opens the port through firewalld, and polkit asks
 
 sjurygg sends no telemetry. While a queue exists, the daemon runs an HTTP server on TCP port 47800, on the LAN address
 that routes to the receiver. It answers only the receivers that have a queue, and each file has a URL with a random
-token. Other network traffic goes only to the receivers and to mDNS for discovery. The one exception is a web video
-address that a program sends with the D-Bus method `CastUrl`.
+token. Other network traffic goes only to the receivers and to mDNS for discovery. There are two exceptions. The first
+is a web video address that a program sends with the D-Bus method `CastUrl`. The second is the D-Bus method
+`CastYouTube`. It sends the video ID and the start position to `youtube.com`. It also sends the screen ID of the
+Google Cast device and the lounge token that `youtube.com` gave for that screen. Last, it sends a random client ID, the
+client name `sjurygg` and a fixed app string. It uses no Google account. Google also sees the IP address of the computer.
 
 ## Licence
 

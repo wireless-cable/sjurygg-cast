@@ -83,6 +83,9 @@ pub struct WebItem {
     pub page: Option<WebUrl>,
     /// Seconds. `None`: from the start (or live).
     pub start: Option<f64>,
+    /// REQ-WEB-050: the YouTube video ID of `CastYouTube`, checked by [`crate::youtube::check`]. The item then plays
+    /// in the YouTube app of the device, not through the relay.
+    pub youtube: Option<String>,
 }
 
 /// `start` is finite ([`check`]), so equality is total.
@@ -176,7 +179,7 @@ pub fn check(
     url: &str,
     kind: &str,
     headers: HashMap<String, String>,
-    mut options: HashMap<String, OwnedVariant>,
+    options: HashMap<String, OwnedVariant>,
 ) -> Result<WebItem, Error> {
     let url = check_url(url).map_err(|e| Error::UrlRefused(e.into()))?;
     let kind = match kind {
@@ -195,11 +198,28 @@ pub fn check(
         }
     };
     let headers = check_headers(headers)?;
-    if let Some(k) = options.keys().find(|k| !OPTION_KEYS.contains(&k.as_str())) {
+    let (title, page, start) = check_options(options, &OPTION_KEYS)?;
+    Ok(WebItem {
+        url,
+        kind,
+        headers,
+        title,
+        page,
+        start,
+        youtube: None,
+    })
+}
+
+/// The options `title`, `page_url` and `start`, when `keys` has them. Another key is [`Error::InvalidArgument`].
+pub fn check_options(
+    mut options: HashMap<String, OwnedVariant>,
+    keys: &[&str],
+) -> Result<(String, Option<WebUrl>, Option<f64>), Error> {
+    if let Some(k) = options.keys().find(|k| !keys.contains(&k.as_str())) {
         return Err(Error::InvalidArgument(format!(
             "option {:?} is not one of {}",
             k.chars().take(64).collect::<String>(),
-            OPTION_KEYS.join(", ")
+            keys.join(", ")
         )));
     }
     let text =
@@ -239,14 +259,7 @@ pub fn check(
             }
         },
     };
-    Ok(WebItem {
-        url,
-        kind,
-        headers,
-        title,
-        page,
-        start,
-    })
+    Ok((title, page, start))
 }
 
 #[cfg(test)]

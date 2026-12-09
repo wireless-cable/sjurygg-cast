@@ -30,11 +30,15 @@ use crate::frame::{CastMessage, MAX_FRAME};
 
 /// App ID of the Default Media Receiver.
 pub const MEDIA_RECEIVER: &str = "CC1AD845";
+/// App ID of the YouTube receiver app (REQ-WEB-050).
+pub const YOUTUBE_APP: &str = "233637DE";
 
 pub const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
 pub const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
 pub const NS_RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
 pub const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
+/// The namespace of the YouTube app that gives its screen ID (REQ-WEB-050).
+pub const NS_MDX: &str = "urn:x-cast:com.google.youtube.mdx";
 
 const SENDER: &str = "sender-0";
 const RECEIVER: &str = "receiver-0";
@@ -240,6 +244,8 @@ enum Target {
     MediaStop,
     /// Receiver `STOP` with the app's `sessionId`: the device closes the app.
     AppStop,
+    /// The YouTube namespace on the app's transport, without a session ID.
+    Mdx,
 }
 
 enum Cmd {
@@ -252,6 +258,8 @@ enum Cmd {
         session_id: String,
         transport_id: String,
     },
+    /// CLOSE to the joined transport, and forget the app, without an event. `done` answers when it is done.
+    Leave(oneshot::Sender<()>),
     Close,
 }
 
@@ -267,6 +275,10 @@ pub async fn connect(
     addr: SocketAddr,
     cfg: Config,
 ) -> Result<(Client, mpsc::Receiver<Event>), CastError> {
+    // ponytail: rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange).
+    // The aws-lc-rs provider has it, but it needs cmake and a C toolchain. Before a move, make sure
+    // that the Windows cross-build still works.
+    #[allow(deprecated)]
     let provider = Arc::new(ring::default_provider());
     let tls = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -300,6 +312,7 @@ pub async fn connect(
         session: None,
         media_session_id: None,
         load_request: None,
+        mdx_request: None,
         skipped: 0,
     };
     tokio::spawn(task.run(cfg.clone(), cmd_rx, frame_rx, reader));
@@ -343,16 +356,26 @@ impl Client {
     /// `LAUNCH` of the Default Media Receiver, then CONNECT to its transport. It replaces a running app
     /// (REQ-CST-002).
     pub async fn launch(&self) -> Result<(), CastError> {
+        self.launch_app(MEDIA_RECEIVER).await
+    }
+
+    /// `LAUNCH` of `app_id`, then CONNECT to its transport. First the client leaves the app that it joined, without
+    /// a `SessionEnded` event: the new app replaces it on the device. Events of the old app that the caller did not
+    /// read yet stay in the channel.
+    pub async fn launch_app(&self, app_id: &str) -> Result<(), CastError> {
+        let (done, left) = oneshot::channel();
+        self.cmd
+            .send(Cmd::Leave(done))
+            .await
+            .map_err(|_| CastError::Closed)?;
+        left.await.map_err(|_| CastError::Closed)?;
         let v = self
-            .request(
-                Target::Receiver,
-                json!({"type": "LAUNCH", "appId": MEDIA_RECEIVER}),
-            )
+            .request(Target::Receiver, json!({"type": "LAUNCH", "appId": app_id}))
             .await?;
         let app = parse_receiver_status(&v)
             .apps
             .into_iter()
-            .find(|a| a.app_id == MEDIA_RECEIVER)
+            .find(|a| a.app_id == app_id)
             .ok_or_else(|| {
                 CastError::LaunchError(Some("the app is not in the receiver status".into()))
             })?;
@@ -436,6 +459,22 @@ impl Client {
         .map(drop)
     }
 
+    /// The screen ID of the YouTube app (`getMdxSessionStatus`, REQ-WEB-050): printable ASCII, 1 to 256 bytes.
+    /// Call it after `launch_app(YOUTUBE_APP)`.
+    pub async fn mdx_screen_id(&self) -> Result<String, CastError> {
+        let v = self
+            .request(Target::Mdx, json!({"type": "getMdxSessionStatus"}))
+            .await?;
+        match v["data"]["screenId"].as_str() {
+            Some(s) if (1..=256).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()) => {
+                Ok(s.to_owned())
+            }
+            _ => Err(CastError::Protocol(
+                "the YouTube app sent no valid screen ID".into(),
+            )),
+        }
+    }
+
     /// Media `GET_STATUS`. `None` when the device reports no media.
     pub async fn media_status(&self) -> Result<Option<MediaStatus>, CastError> {
         let v = self
@@ -489,6 +528,8 @@ struct Task {
     media_session_id: Option<i64>,
     /// The request ID of the last `LOAD`, until the device answers it. Also after the caller stopped waiting.
     load_request: Option<u64>,
+    /// The request ID of the last `getMdxSessionStatus`. The YouTube app answers without a `requestId`.
+    mdx_request: Option<u64>,
     /// Frames and messages skipped so far, for the log level.
     skipped: u64,
 }
@@ -534,6 +575,15 @@ impl Task {
                         if r.is_err() {
                             break true;
                         }
+                    }
+                    Some(Cmd::Leave(done)) => {
+                        if let Some((_, t)) = self.session.take() {
+                            let _ = self.write(&close_msg(&t)).await;
+                        }
+                        self.media_session_id = None;
+                        self.load_request = None;
+                        self.mdx_request = None;
+                        let _ = done.send(());
                     }
                     Some(Cmd::Close) | None => {
                         if let Some((_, t)) = &self.session {
@@ -600,6 +650,14 @@ impl Task {
                 };
                 payload.insert("sessionId".into(), session_id.clone().into());
                 (NS_RECEIVER, RECEIVER.to_owned())
+            }
+            Target::Mdx => {
+                let Some((_, transport)) = &self.session else {
+                    let _ = reply.send(Err(CastError::NoSession));
+                    return Ok(());
+                };
+                self.mdx_request = Some(self.next_id);
+                (NS_MDX, transport.clone())
             }
             Target::Media(with_media) => {
                 let Some((session_id, transport)) = &self.session else {
@@ -751,6 +809,16 @@ impl Task {
                     }
                 }
                 self.resolve(request_id, Ok(p));
+            }
+            (NS_MDX, "mdxSessionStatus") => {
+                let ours = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|(_, t)| *t == msg.source_id);
+                if ours {
+                    let id = request_id.or(self.mdx_request.take());
+                    self.resolve(id, Ok(p));
+                }
             }
             (ns @ (NS_RECEIVER | NS_MEDIA), kind) => match device_error(kind, &p) {
                 Some(err) => {

@@ -142,6 +142,7 @@ fn explain(e: Error) -> String {
         Error::UnknownDevice(d) => format!("no device {d}"),
         Error::InvalidArgument(a) => format!("invalid value: {a}"),
         Error::UrlRefused(r) => format!("the URL is refused: {r}"),
+        Error::YouTubeUnavailable(r) | Error::Unsupported(r) => r,
         Error::NotManual(d) => {
             format!("{d} was found on the network and is not stored: nothing to remove")
         }
