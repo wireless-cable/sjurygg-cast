@@ -135,6 +135,8 @@ pub mod qobject {
         #[qproperty(i32, already_playing)]
         #[qproperty(bool, images_manual)]
         #[qproperty(i32, image_seconds)]
+        // An index into the five transitions, "None" first.
+        #[qproperty(i32, image_transition)]
         #[qproperty(bool, cpu_only)]
         #[qproperty(bool, burn_in)]
         #[qproperty(i32, port)]
@@ -184,6 +186,8 @@ pub mod qobject {
         fn change_already_playing(self: Pin<&mut Self>, index: i32);
         #[qinvokable]
         fn change_images(self: Pin<&mut Self>, manual: bool, seconds: i32);
+        #[qinvokable]
+        fn change_image_transition(self: Pin<&mut Self>, index: i32);
         #[qinvokable]
         fn change_gpu(self: Pin<&mut Self>, cpu_only: bool);
         #[qinvokable]

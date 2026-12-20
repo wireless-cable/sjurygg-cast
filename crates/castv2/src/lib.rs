@@ -101,7 +101,8 @@ pub enum CastError {
 pub enum Event {
     /// The first media status entry from the joined transport. Dropped when the event channel is full.
     Status(MediaStatus),
-    /// The player state is IDLE with a reason, on the joined transport (sent after the matching `Status`).
+    /// The media ended: IDLE on the joined transport (sent after the matching `Status`), or an empty status list. IDLE
+    /// without a reason counts only after the media started: before that, the device still loads it.
     Ended {
         media_session_id: i64,
         reason: IdleReason,
@@ -311,6 +312,7 @@ pub async fn connect(
         next_id: 1,
         session: None,
         media_session_id: None,
+        started: None,
         load_request: None,
         mdx_request: None,
         skipped: 0,
@@ -526,6 +528,8 @@ struct Task {
     /// `(sessionId, transportId)` of the app that this client launched.
     session: Option<(String, String)>,
     media_session_id: Option<i64>,
+    /// The media session that had a state other than IDLE since its LOAD.
+    started: Option<i64>,
     /// The request ID of the last `LOAD`, until the device answers it. Also after the caller stopped waiting.
     load_request: Option<u64>,
     /// The request ID of the last `getMdxSessionStatus`. The YouTube app answers without a `requestId`.
@@ -571,6 +575,7 @@ impl Task {
                         let r = self.write(&connect_msg(&transport_id)).await;
                         self.session = Some((session_id, transport_id));
                         self.media_session_id = None;
+                        self.started = None;
                         self.load_request = None;
                         if r.is_err() {
                             break true;
@@ -581,6 +586,7 @@ impl Task {
                             let _ = self.write(&close_msg(&t)).await;
                         }
                         self.media_session_id = None;
+                        self.started = None;
                         self.load_request = None;
                         self.mdx_request = None;
                         let _ = done.send(());
@@ -795,10 +801,19 @@ impl Task {
                 if let Some(mut s) = status.filter(|_| ours) {
                     s.load_answer = load_answer;
                     let idle = s.state == PlayerState::Idle;
-                    self.media_session_id = (!idle).then_some(s.media_session_id);
-                    // IDLE without a reason also ends the media. It counts as a stop, not as the end of
-                    // the file, so the queue does not go on.
-                    let ended = idle.then(|| Event::Ended {
+                    if !idle {
+                        self.started = Some(s.media_session_id);
+                    } else if load_answer {
+                        // A receiver can keep the ID of the item before.
+                        self.started = None;
+                    }
+                    // A Chromecast answers the LOAD of an image with IDLE without a reason, before it gets the file.
+                    let loads =
+                        idle && s.idle_reason.is_none() && self.started != Some(s.media_session_id);
+                    self.media_session_id = (!idle || loads).then_some(s.media_session_id);
+                    // After the start, IDLE without a reason also ends the media. It counts as a stop, not as the end
+                    // of the file, so the queue does not go on.
+                    let ended = (idle && !loads).then(|| Event::Ended {
                         media_session_id: s.media_session_id,
                         reason: s.idle_reason.unwrap_or(IdleReason::Cancelled),
                     });
@@ -859,6 +874,7 @@ impl Task {
     async fn end_session(&mut self) {
         self.session = None;
         self.media_session_id = None;
+        self.started = None;
         self.load_request = None;
         let _ = self.events.send(Event::SessionEnded).await;
     }

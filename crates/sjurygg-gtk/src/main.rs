@@ -386,7 +386,7 @@ impl Ui {
     }
 
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
+        self.toasts.add_toast(toast(text));
     }
 
     /// Mockup 9 state C: the banner stays until the daemon answers.
@@ -532,7 +532,7 @@ impl Ui {
             // The cast started; only the setting failed. The window closes after the message, and the devices stay
             // off: no second cast.
             Some(Ok(Some(e))) => {
-                let toast = adw::Toast::new(&explain(&e));
+                let toast = toast(&explain(&e));
                 let window = self.window.clone();
                 toast.connect_dismissed(move |_| window.close());
                 self.toasts.add_toast(toast);
@@ -544,6 +544,12 @@ impl Ui {
         self.title.set_subtitle(&files_text(&self.uris));
         self.devices.set_sensitive(true);
     }
+}
+
+/// A toast with `text` as plain text. `adw::Toast` parses its title as Pango markup by default (libadwaita 1.4 and
+/// later), and error texts can hold a device name from the network (trust boundary B3).
+pub(crate) fn toast(text: &str) -> adw::Toast {
+    adw::Toast::builder().title(text).use_markup(false).build()
 }
 
 /// The banner of a window when sjuryggd does not answer (mockup 9, state C). The window connects the button. Show
@@ -621,7 +627,7 @@ pub(crate) fn add_device(
     toasts: &adw::ToastOverlay,
 ) {
     let Some(daemon) = daemon else {
-        return toasts.add_toast(adw::Toast::new(&tr(NOT_RUNNING)));
+        return toasts.add_toast(toast(&tr(NOT_RUNNING)));
     };
     let text = row.text().trim().to_owned();
     if text.is_empty() {
@@ -636,11 +642,11 @@ pub(crate) fn add_device(
                 row.set_show_apply_button(false);
                 row.set_text("");
                 row.set_show_apply_button(true);
-                toasts.add_toast(adw::Toast::new(&tr("Device added")));
+                toasts.add_toast(toast(&tr("Device added")));
             }
             Some(Err(e)) => {
                 row.add_css_class("error");
-                toasts.add_toast(adw::Toast::new(&explain(&e)));
+                toasts.add_toast(toast(&explain(&e)));
             }
             None => {}
         }
@@ -762,6 +768,26 @@ mod tests {
         );
         assert!(explain(&Error::InvalidUri("file:///x".into())).ends_with(": file:///x"));
         assert!(explain(&Error::UnknownDevice("cast:a".into())).contains("Pick another device"));
+    }
+
+    /// B3: a toast shows markup characters as they are. libadwaita needs a display. The test uses only X11 with
+    /// DISPLAY set and WAYLAND_DISPLAY unset (Xvfb), never the Wayland session of the desktop. Else it skips.
+    #[test]
+    fn toast_is_plain_text() {
+        let x11 =
+            std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none();
+        if !x11 {
+            return eprintln!(
+                "toast_is_plain_text: skipped, needs DISPLAY (Xvfb) and no WAYLAND_DISPLAY"
+            );
+        }
+        gtk::gdk::set_allowed_backends("x11");
+        if let Err(e) = adw::init() {
+            return eprintln!("toast_is_plain_text: skipped, no X11 display: {e}");
+        }
+        let t = toast("<b>x</b> & y");
+        assert_eq!(t.title().as_deref(), Some("<b>x</b> & y"));
+        assert!(!t.uses_markup());
     }
 
     #[test]

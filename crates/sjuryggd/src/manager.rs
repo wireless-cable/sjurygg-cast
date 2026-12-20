@@ -84,7 +84,8 @@ pub struct Desktop {
     pub notify: Option<crate::notify::Notifier>,
 }
 
-/// The settings of a new session to `device_id`: the limit of REQ-MED-013, burn-in and the image time.
+/// The settings of a new session to `device_id`: the limit of REQ-MED-013, burn-in, the image time and the image
+/// transition.
 fn session_config(s: &sjurygg_core::settings::Settings, device_id: &str) -> SessionConfig {
     // ponytail: one capability table for every device until the planner reads the device model or the FCast v4
     // capabilities (REQ-MED-002).
@@ -92,6 +93,7 @@ fn session_config(s: &sjurygg_core::settings::Settings, device_id: &str) -> Sess
     cfg.limit = s.limits.get(device_id).copied().unwrap_or_default();
     cfg.burn_in = s.burn_in;
     cfg.image_advance = s.image_advance;
+    cfg.image_transition = s.image_transition;
     cfg
 }
 
@@ -457,6 +459,18 @@ pub(crate) mod tests {
     use super::*;
     use sjurygg_core::session::SessionError;
     use std::path::PathBuf;
+
+    /// REQ-SET-004: a new session gets the transition of the settings.
+    #[test]
+    fn ut_set_004_session_gets_the_transition() {
+        use sjurygg_core::settings::{ImageTransition, Settings};
+        let s = Settings {
+            image_transition: ImageTransition::Wipe,
+            ..Settings::default()
+        };
+        let cfg = session_config(&s, "cast:a");
+        assert_eq!(cfg.image_transition, ImageTransition::Wipe);
+    }
 
     /// REQ-MED-013: the limit of the device goes into the session config, which the planner reads.
     #[test]

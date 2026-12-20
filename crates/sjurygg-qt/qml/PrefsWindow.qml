@@ -53,7 +53,9 @@ Kirigami.ApplicationWindow {
 
     Prefs {
         id: prefs
-        onNotice: text => window.showPassiveNotification(text)
+        // The label of a passive notification reads markup (AutoText), and an error can hold text from the network
+        // (B3). A word joiner after each "<" stops the markup and does not show.
+        onNotice: text => window.showPassiveNotification(text.replace(/</g, "<\u2060"))
         onAdded: addField.clear()
         onRaiseWindow: {
             window.show();
@@ -122,6 +124,8 @@ Kirigami.ApplicationWindow {
                 alreadyPlaying: alreadyPlayingBox.currentText,
                 images: imagesBox.currentText,
                 imageSeconds: imageSecondsBox.visible,
+                imageTransition: transitionBox.currentText,
+                transitionEnabled: transitionBox.enabled,
                 gpu: gpuBox.currentText,
                 burnIn: burnInBox.checked,
                 port: portBox.displayText,
@@ -129,6 +133,13 @@ Kirigami.ApplicationWindow {
                 subtitles: prefs.deviceSubtitles,
                 banner: banner.visible
             }));
+            // "Manually": the transition is off. The property alone sends nothing to the daemon.
+            prefs.imagesManual = true;
+            console.log("check-manual " + JSON.stringify({
+                imageSeconds: imageSecondsBox.visible,
+                transitionEnabled: transitionBox.enabled
+            }));
+            prefs.imagesManual = false;
             // The Tab order with the second device open: from the first control, each focus stop by its name.
             // itemAt() gives a QQuickItem: qmllint does not know the "open" property of the delegate.
             deviceRows.itemAt(1).open = true; // qmllint disable missing-property
@@ -213,6 +224,17 @@ Kirigami.ApplicationWindow {
                     value: prefs.imageSeconds
                     Accessible.name: prefs.tr("Seconds per image")
                     onSettled: value => prefs.changeImages(false, value)
+                }
+                QQC2.ComboBox {
+                    id: transitionBox
+                    objectName: "transitionBox"
+                    Kirigami.FormData.label: window.label("Transition between images")
+                    Accessible.name: prefs.tr("Transition between images")
+                    // "Manually" has no transition (REQ-SET-004).
+                    enabled: !prefs.imagesManual
+                    model: [prefs.tr("None"), prefs.tr("Fade"), prefs.tr("Fade through black"), prefs.tr("Slide"), prefs.tr("Wipe")]
+                    currentIndex: prefs.imageTransition
+                    onActivated: index => prefs.changeImageTransition(index)
                 }
 
                 Kirigami.Separator {

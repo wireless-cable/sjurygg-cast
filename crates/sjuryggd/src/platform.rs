@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Opens `path` to read, and refuses a link as the last part. On Unix: `O_NOFOLLOW`, and `O_NONBLOCK` keeps a FIFO
 /// from blocking the open. `O_NONBLOCK` has no effect on reads of a regular file (open(2)), so it stays set:
 /// `unsafe_code = "forbid"` rules out fcntl. On Windows: [`sjurygg_win::open_checked`]; other programs can still
-/// write and delete the file (an HLS segment, which ffmpeg deletes).
+/// write, replace and delete the file (the playlist of ffmpeg, which ffmpeg replaces at each segment).
 pub fn open_nofollow(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
@@ -19,8 +19,9 @@ pub fn open_nofollow(path: &Path) -> std::io::Result<File> {
     return sjurygg_win::open_checked(path, false);
 }
 
-/// [`open_nofollow`] for a queue item. On Windows, while the daemon has the item open, other programs can only read
-/// it: nobody can change, rename or delete it (B5). Unix has no such lock: the checks are on the open descriptor.
+/// [`open_nofollow`] for a queue item, and for an HLS segment until the server has opened it again. On Windows, while
+/// the daemon has the file open, other programs can only read it: nobody can change, rename or delete it (B2, B5).
+/// Unix has no such lock: the checks are on the open descriptor.
 pub fn open_item(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     return open_nofollow(path);
@@ -39,7 +40,8 @@ pub fn tool_input(file: &File) -> std::io::Result<File> {
 }
 
 /// A path that opens the open `file` again. Unix: `/proc/self/fd/<n>`. Windows: the path of the open handle
-/// (`\\?\C:\…`); the file cannot move while the daemon has it open ([`open_item`]).
+/// (`\\?\C:\…`). The path names the same file only while the daemon holds the lock of [`open_item`]: with a handle of
+/// [`open_nofollow`], another program can rename the file and put another one at the path.
 pub fn fd_path(file: &File) -> Option<PathBuf> {
     #[cfg(unix)]
     return Some(PathBuf::from(format!(

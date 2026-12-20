@@ -2066,26 +2066,28 @@ pub(crate) mod it {
             &dir.path().join("no-flatpak-info"),
             47800,
         ));
-        let daemon = zbus::connection::Builder::address(bus.address.as_str())
-            .build()
-            .await?;
-        let client = zbus::connection::Builder::address(bus.address.as_str())
-            .build()
-            .await?;
+        let zones = [(1, None), (2, Some("home"))];
         let (_status_tx, status) = watch::channel(SessionStatus::default());
-        for (id, zone) in [(1, None), (2, Some("home"))] {
-            let (control, _control_rx) = mpsc::channel(1);
+        let (control, _control_rx) = mpsc::channel(1);
+        // `serve_at`, not `object_server().at()`: an object server that starts after the connection can miss a call
+        // to the unique name, and the caller then gets no reply.
+        let mut daemon = zbus::connection::Builder::address(bus.address.as_str());
+        for (id, zone) in zones {
             let object = Session1 {
                 device: "cast:1".into(),
-                control,
+                control: control.clone(),
                 status: status.clone(),
                 zone: Arc::new(Mutex::new(zone.map(str::to_owned))),
                 firewall: Some(fw.clone()),
             };
-            daemon
-                .object_server()
-                .at(session_path(id).as_str(), object)
-                .await?;
+            daemon = daemon.serve_at(session_path(id), object);
+        }
+        let daemon = daemon.build().await?;
+        let client = zbus::connection::Builder::address(bus.address.as_str())
+            .method_timeout(WAIT)
+            .build()
+            .await?;
+        for (id, zone) in zones {
             let opened = Session1Proxy::builder(&client)
                 .destination(daemon.unique_name().ok_or("no name")?.to_owned())
                 .path(session_path(id))

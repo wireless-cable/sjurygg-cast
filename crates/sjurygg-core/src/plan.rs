@@ -340,7 +340,7 @@ fn largest(caps: &Capabilities, codec: Option<VideoCodec>) -> (u32, u32, u32) {
         .map_or(P1080_30, |m| (m.max_width, m.max_height, m.max_fps))
 }
 
-/// The box (long side, short side) that a converted image must fit in: the largest video mode, which is the screen
+/// The box (long side, short side) that an image must fit in: the largest video mode, which is the screen
 /// of the device (REQ-MED-030).
 pub fn image_box(caps: &Capabilities) -> (u32, u32) {
     let (long, short, _) = largest(caps, None);
@@ -413,15 +413,17 @@ pub enum ImagePlan {
     ConvertToJpeg,
 }
 
-/// REQ-MED-030: JPEG, PNG, WebP and GIF go as they are. HEIC, AVIF and TIFF are converted to JPEG. An image with an EXIF
-/// orientation other than "normal" (`oriented`) is converted too: the conversion turns the pixels.
-pub fn plan_image(format: ImageFormat, oriented: bool) -> ImagePlan {
+/// REQ-MED-030: JPEG, PNG and WebP go as they are when they fit in the screen box. HEIC, AVIF and TIFF are converted
+/// to JPEG. A `too_large` image is made smaller: a receiver shows nothing while it loads and decodes a photo of full
+/// size. An image with an EXIF orientation other than "normal" (`oriented`) is converted too: the conversion turns
+/// the pixels. A JPEG has no transparency: a transparent area becomes black. A GIF always goes as it is: it can be
+/// animated.
+pub fn plan_image(format: ImageFormat, oriented: bool, too_large: bool) -> ImagePlan {
+    use ImageFormat::{Avif, Gif, Heic, Jpeg, Png, Tiff, WebP};
     match format {
-        _ if oriented => ImagePlan::ConvertToJpeg,
-        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif => {
-            ImagePlan::Direct
-        }
-        ImageFormat::Heic | ImageFormat::Avif | ImageFormat::Tiff => ImagePlan::ConvertToJpeg,
+        Gif => ImagePlan::Direct,
+        Jpeg | Png | WebP if !oriented && !too_large => ImagePlan::Direct,
+        Jpeg | Png | WebP | Heic | Avif | Tiff => ImagePlan::ConvertToJpeg,
     }
 }
 
@@ -748,17 +750,15 @@ mod tests {
 
     #[test]
     fn ut_med_030_images() {
-        for f in [
-            ImageFormat::Jpeg,
-            ImageFormat::Png,
-            ImageFormat::WebP,
-            ImageFormat::Gif,
-        ] {
-            assert_eq!(plan_image(f, false), ImagePlan::Direct);
-            assert_eq!(plan_image(f, true), ImagePlan::ConvertToJpeg, "{f:?}");
+        use ImagePlan::{ConvertToJpeg, Direct};
+        for f in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            assert_eq!(plan_image(f, false, false), Direct);
+            assert_eq!(plan_image(f, true, false), ConvertToJpeg, "{f:?}");
+            assert_eq!(plan_image(f, false, true), ConvertToJpeg, "{f:?}");
         }
+        assert_eq!(plan_image(ImageFormat::Gif, false, true), Direct);
         for f in [ImageFormat::Heic, ImageFormat::Avif, ImageFormat::Tiff] {
-            assert_eq!(plan_image(f, false), ImagePlan::ConvertToJpeg);
+            assert_eq!(plan_image(f, false, false), ConvertToJpeg);
         }
         let ultra = DeviceModel::ChromecastUltra.capabilities();
         assert_eq!(image_box(&ultra), (3840, 2160));

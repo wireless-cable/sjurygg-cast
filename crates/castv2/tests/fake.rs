@@ -566,6 +566,35 @@ async fn ended_only_for_idle_on_our_transport() -> R {
     Ok(())
 }
 
+/// After a new launch, the device can use a media session ID again. An IDLE without a reason with that ID, before the
+/// new media started, does not end the new media.
+#[tokio::test]
+async fn a_new_launch_forgets_the_started_media() -> R {
+    let (_f, mut peer, c, mut ev) = session(fast()).await?;
+    peer.send(
+        NS_MEDIA,
+        TRANSPORT_ID,
+        "*",
+        media_status(7, "PLAYING", None),
+    )
+    .await?;
+    assert!(matches!(next(&mut ev).await, Some(Event::Status(_))));
+    let launch = tokio::spawn(async move { c.launch().await.map(|()| c) });
+    peer.expect("CLOSE").await?;
+    let m = peer.expect("LAUNCH").await?;
+    let app = receiver_status(&[("CC1AD845", SESSION_ID, TRANSPORT_ID)]);
+    peer.reply(&m, app).await?;
+    let _c = launch.await??;
+    peer.expect("CONNECT").await?;
+    for state in ["IDLE", "PLAYING"] {
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", media_status(7, state, None))
+            .await?;
+        let e = next(&mut ev).await;
+        assert!(matches!(e, Some(Event::Status(_))), "{state}: {e:?}");
+    }
+    Ok(())
+}
+
 /// A media STOP needs a `mediaSessionId`. While a LOAD waits for its answer, STOP goes to the receiver with the
 /// app's `sessionId` (`google-cast-protocol` 0.1.0, `namespaces::Receiver::StopSession`), also when the caller
 /// stopped waiting for the LOAD (as the session does at Stop).

@@ -38,6 +38,18 @@ impl ImageAdvance {
     }
 }
 
+/// The transition between two images of a slideshow (REQ-SET-004, REQ-CST-023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageTransition {
+    None,
+    #[default]
+    Fade,
+    FadeBlack,
+    Slide,
+    Wipe,
+}
+
 /// Encoder choice (REQ-MED-012). `Auto` tries VAAPI and NVENC, then falls back to the CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +99,7 @@ pub struct DeviceLimit {
 pub struct Settings {
     pub already_playing: AlreadyPlaying,
     pub image_advance: ImageAdvance,
+    pub image_transition: ImageTransition,
     /// HTTP server port (REQ-NET-005).
     pub port: u16,
     /// "Open player window when casting" (REQ-UI-002).
@@ -104,6 +117,7 @@ impl Default for Settings {
         Self {
             already_playing: AlreadyPlaying::default(),
             image_advance: ImageAdvance::default(),
+            image_transition: ImageTransition::default(),
             port: 47800,
             open_window: false,
             gpu: Gpu::default(),
@@ -151,6 +165,25 @@ mod tests {
         );
     }
 
+    /// A file without the key gives Fade. An unknown name is an error, as for the other settings with names.
+    #[test]
+    fn ut_set_004_image_transition_default_fade() -> Result<(), toml::de::Error> {
+        let s = Settings::from_toml("image_advance = \"manual\"")?;
+        assert_eq!(s.image_transition, ImageTransition::Fade);
+        for (name, want) in [
+            ("none", ImageTransition::None),
+            ("fade", ImageTransition::Fade),
+            ("fade_black", ImageTransition::FadeBlack),
+            ("slide", ImageTransition::Slide),
+            ("wipe", ImageTransition::Wipe),
+        ] {
+            let s = Settings::from_toml(&format!("image_transition = \"{name}\""))?;
+            assert_eq!(s.image_transition, want);
+        }
+        assert!(Settings::from_toml("image_transition = \"dissolve\"").is_err());
+        Ok(())
+    }
+
     #[test]
     fn ut_net_005_default_port() {
         assert_eq!(Settings::default().port, 47800);
@@ -171,6 +204,7 @@ mod tests {
         let mut s = Settings {
             already_playing: AlreadyPlaying::Append,
             image_advance: ImageAdvance::AfterSeconds(12),
+            image_transition: ImageTransition::Wipe,
             port: 48000,
             open_window: true,
             gpu: Gpu::CpuOnly,

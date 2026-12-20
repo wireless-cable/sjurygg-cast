@@ -371,17 +371,20 @@ async fn accept_loop(http: Http, listener: TcpListener) {
     }
 }
 
-/// Opens a file of the HLS folder without following a link and without waiting on a FIFO. `None` when it is not a
-/// regular file.
+/// Opens a segment of the HLS folder without following a link and without waiting on a FIFO. `None` when it is not a
+/// regular file. Windows: [`crate::platform::open_item`] locks the file, so that nobody can rename or replace it
+/// until `ServeFile` has opened its path ([`crate::platform::fd_path`]) again; the caller drops the lock after that.
+/// ponytail: when ffmpeg removes an old segment during the lock, the remove fails and the segment stays until the end
+/// of the item; the next upgrade is a server that reads the checked handle itself.
 fn open_segment(path: &Path) -> Option<File> {
-    let f = crate::platform::open_nofollow(path).ok()?;
+    let f = crate::platform::open_item(path).ok()?;
     f.metadata().ok()?.is_file().then_some(f)
 }
 
 /// Run B7 (debug): with `SJURYGG_DEBUG_PLAYLIST=1` in the environment of the daemon, the first playlist that a
 /// receiver gets of each transcode goes to the log. It holds only HLS tags and segment names (`s<n>.ts`), no title
-/// and no path. `name` is the playlist in the HLS folder, `open` the path of the opened file.
-fn log_first_playlist(name: &Path, open: &Path) {
+/// and no path: `text` is the playlist that the receiver gets. `name` is the playlist in the HLS folder.
+fn log_first_playlist(name: &Path, text: &str) {
     // ponytail: the set keeps each folder name until the daemon ends; a debug run has a few items.
     static SEEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     if !debug_on() {
@@ -390,7 +393,7 @@ fn log_first_playlist(name: &Path, open: &Path) {
     if let Some(line) = first_playlist(
         &mut SEEN.lock().unwrap_or_else(PoisonError::into_inner),
         name,
-        open,
+        text,
     ) {
         tracing::info!("first served playlist: {line}");
     }
@@ -474,35 +477,41 @@ async fn serve_logged(http: &Http, peer: IpAddr, req: Request<Body>) -> Response
     res
 }
 
-/// The playlist `open` on one line, when `name` is not in `seen` yet; then `name` goes into `seen`. ffmpeg writes the
-/// file, so only HLS tags (`#EXT…`) and segment names (`s<n>.ts`) go to the log.
-fn first_playlist(seen: &mut Vec<PathBuf>, name: &Path, open: &Path) -> Option<String> {
+/// The served playlist `text` on one line, when `name` is not in `seen` yet; then `name` goes into `seen`. `text`
+/// holds only HLS tags and segment names ([`crate::transcode::live_playlist`] or the playlist of the daemon).
+fn first_playlist(seen: &mut Vec<PathBuf>, name: &Path, text: &str) -> Option<String> {
     if seen.iter().any(|n| n == name) {
         return None;
     }
     seen.push(name.to_owned());
-    let text = std::fs::read_to_string(open).ok()?;
-    let segment = |l: &str| {
-        l.strip_prefix('s')
-            .and_then(|r| r.strip_suffix(".ts"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
-    Some(
-        text.lines()
-            .filter(|l| l.starts_with("#EXT") || segment(l))
-            .take(64)
-            .collect::<Vec<_>>()
-            .join(" | "),
+    Some(text.lines().take(64).collect::<Vec<_>>().join(" | "))
+}
+
+/// The HLS playlist `text` from memory, for GET and HEAD, with a fixed type and no time or tag for a conditional
+/// request (the playlist of a live transcode changes each 4 s).
+fn playlist(method: &Method, text: String) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    // The length too: [`finish`] wraps the body, and a wrapped body without it goes out chunked.
+    (
+        [
+            (header::CONTENT_TYPE, "application/vnd.apple.mpegurl".into()),
+            (header::CONTENT_LENGTH, text.len().to_string()),
+        ],
+        text,
     )
+        .into_response()
 }
 
 fn status(code: StatusCode) -> Response {
     (code, [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")]).into_response()
 }
 
-async fn serve(http: &Http, peer: IpAddr, mut req: Request<Body>) -> Response {
+async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
     let activity;
     let mut web = None;
+    let mut list = None;
     let found = {
         let inner = http.lock();
         // The session can end after the connection was accepted.
@@ -530,6 +539,11 @@ async fn serve(http: &Http, peer: IpAddr, mut req: Request<Body>) -> Response {
             (Source::File { file, mime }, None) => {
                 crate::platform::fd_path(file).map(|p| (p, Some(file.clone()), mime.clone(), None))
             }
+            // B5: ffmpeg can write the folder, so a playlist never comes from a file there as it is.
+            (Source::Hls(dir, vod), Some(crate::transcode::PLAYLIST)) => {
+                list = Some((dir.join(crate::transcode::PLAYLIST), vod.clone()));
+                None
+            }
             (Source::Hls(dir, vod), Some(n)) => crate::transcode::hls_mime(n).map(|m| {
                 let wait = crate::transcode::segment_index(n).zip(vod.clone());
                 (dir.join(n), None, m.to_owned(), wait)
@@ -543,6 +557,18 @@ async fn serve(http: &Http, peer: IpAddr, mut req: Request<Body>) -> Response {
     };
     if let Some((relay, name)) = web {
         return finish(relay.serve(name.as_deref(), req.headers()).await, activity);
+    }
+    if let Some((path, vod)) = list {
+        // VOD: the playlist of the daemon. Live: the playlist of ffmpeg, made again from an allow list.
+        let text = match vod {
+            Some(v) => v.playlist().to_owned(),
+            None => match crate::transcode::read_playlist(&path) {
+                Ok(t) => crate::transcode::live_playlist(&t),
+                Err(_) => return status(StatusCode::NOT_FOUND),
+            },
+        };
+        log_first_playlist(&path, &text);
+        return finish(playlist(req.method(), text), activity);
     }
     let Some((mut path, mut file, mime, wait)) = found else {
         return status(StatusCode::NOT_FOUND);
@@ -565,17 +591,8 @@ async fn serve(http: &Http, peer: IpAddr, mut req: Request<Body>) -> Response {
         let Some(p) = crate::platform::fd_path(&f) else {
             return status(StatusCode::NOT_FOUND);
         };
-        if mime.ends_with("mpegurl") {
-            log_first_playlist(&path, &p);
-        }
         path = p;
         file = Some(Arc::new(f));
-    }
-    if mime.ends_with("mpegurl") {
-        // ffmpeg rewrites the playlist more than once a second: a time check could answer 304 for a new one.
-        let h = req.headers_mut();
-        h.remove(header::IF_MODIFIED_SINCE);
-        h.remove(header::IF_NONE_MATCH);
     }
     // ServeFile answers GET and HEAD with Range support (REQ-NET-001).
     let Ok(res) = ServeFile::new(path).oneshot(req).await;
@@ -627,27 +644,21 @@ pub(crate) mod tests {
     /// Run B7 (debug): the first playlist of each folder, on one line; a second request of the same folder is not
     /// logged again.
     #[test]
-    fn first_playlist_once_per_folder() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (a, b) = (dir.path().join("a.m3u8"), dir.path().join("b.m3u8"));
-        // Only tags and segment names: the other lines (here a title, a path, a bad name) do not go to the log.
-        std::fs::write(
-            &a,
-            "#EXTM3U\n#EXTINF:4.000000,\ns0.ts\nMy Film.mkv\n/home/u/x\ns.ts\ns1x.ts\n#EXT-X-ENDLIST\n",
-        )?;
-        std::fs::write(&b, "#EXTM3U\n")?;
+    fn first_playlist_once_per_folder() {
+        let (a, b) = (Path::new("/a/index.m3u8"), Path::new("/b/index.m3u8"));
+        let text = "#EXTM3U\n#EXTINF:4.000000,\ns0.ts\n#EXT-X-ENDLIST\n";
         let mut seen = Vec::new();
         assert_eq!(
-            first_playlist(&mut seen, &a, &a).as_deref(),
+            first_playlist(&mut seen, a, text).as_deref(),
             Some("#EXTM3U | #EXTINF:4.000000, | s0.ts | #EXT-X-ENDLIST")
         );
-        assert_eq!(first_playlist(&mut seen, &a, &a), None);
+        assert_eq!(first_playlist(&mut seen, a, text), None);
         assert_eq!(
-            first_playlist(&mut seen, &b, &b).as_deref(),
+            first_playlist(&mut seen, b, "#EXTM3U\n").as_deref(),
             Some("#EXTM3U")
         );
-        Ok(())
     }
+
     /// The log names a request by its HLS name only, never by its token.
     #[test]
     fn request_label_has_no_token() {
@@ -891,7 +902,7 @@ pub(crate) mod tests {
         // A time check must not answer 304 for a playlist that ffmpeg rewrote in the same second.
         let since = "If-Modified-Since: Fri, 01 Jan 2100 00:00:00 GMT\r\n";
         let (code, head, body) = get(LOCAL, &p.url, since).await?;
-        assert_eq!((code, body.as_slice()), (200, &b"#EXTM3U"[..]));
+        assert_eq!((code, body.as_slice()), (200, &b"#EXTM3U\n"[..]));
         assert!(
             head.contains("content-type: application/vnd.apple.mpegurl"),
             "{head}"
@@ -931,6 +942,69 @@ pub(crate) mod tests {
         assert_eq!(get(OTHER, &url, "").await?.0, 404);
         s.revoke(&p);
         assert_eq!(get(LOCAL, &p.url, "").await?.0, 404);
+        Ok(())
+    }
+
+    /// B5 (#39, #36): the playlist of a live transcode goes to the receiver without an absolute URI and without an
+    /// unknown tag. A VOD playlist comes from memory: a file that ffmpeg puts in the folder does not change it.
+    #[tokio::test]
+    async fn b5_playlist_from_allow_list_or_memory() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("index.m3u8"),
+            "#EXTM3U\n#EXT-X-SESSION-DATA:DATA-ID=\"x\",URI=\"http://evil/d\"\n#EXTINF:4.000000,\n\
+             http://evil/s0.ts\n#EXTINF:4.000000,\ns1.ts\n",
+        )?;
+        let http = Http::new(0);
+        let s = http.open(LOCAL).await?;
+        let live = s.publish_hls(dir.path(), None)?;
+        let (code, head, body) = get(LOCAL, &live.url, "").await?;
+        assert_eq!(
+            (code, String::from_utf8_lossy(&body).as_ref()),
+            (
+                200,
+                "#EXTM3U\n#EXTINF:4.000000,\n#EXTINF:4.000000,\ns1.ts\n"
+            )
+        );
+        assert!(
+            head.contains("content-type: application/vnd.apple.mpegurl"),
+            "{head}"
+        );
+        // HEAD: the length, no body.
+        let (host, path) = live.url["http://".len()..]
+            .split_once('/')
+            .unwrap_or_default();
+        let mut c = tokio::net::TcpStream::connect(host).await?;
+        let req = format!("HEAD /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        c.write_all(req.as_bytes()).await?;
+        let mut raw = String::new();
+        c.read_to_string(&mut raw).await?;
+        assert!(
+            raw.to_lowercase().contains("content-length: 50\r\n") && raw.ends_with("\r\n\r\n"),
+            "{raw}"
+        );
+        let (v, _rx) = crate::transcode::tests::vod(dir.path(), 3);
+        let vod = s.publish_hls(dir.path(), Some(v.clone()))?;
+        let (code, _, body) = get(LOCAL, &vod.url, "").await?;
+        assert_eq!((code, body.as_slice()), (200, v.playlist().as_bytes()));
+        Ok(())
+    }
+
+    /// B2 (#36): on Windows, nobody can rename or replace a segment while the server holds it from the check until
+    /// `ServeFile` has opened its path again.
+    #[cfg(windows)]
+    #[test]
+    fn b2_windows_segment_cannot_move_during_the_check() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let seg = dir.path().join("s0.ts");
+        std::fs::write(&seg, b"ts")?;
+        let held = open_segment(&seg).ok_or_else(|| io::Error::other("no segment"))?;
+        assert!(
+            std::fs::rename(&seg, dir.path().join("s9.ts")).is_err(),
+            "rename of a checked segment"
+        );
+        drop(held);
+        std::fs::rename(&seg, dir.path().join("s9.ts"))?;
         Ok(())
     }
 

@@ -58,7 +58,7 @@ const NPROC: u32 = 512;
 pub enum Job<'a> {
     /// `ffprobe`, or `ffmpeg -version`.
     Probe,
-    /// One picture to a JPEG on standard output.
+    /// One picture to a JPEG or to one raw frame on standard output.
     Image,
     /// A subtitle track to WebVTT on standard output (`-fs 20MiB`).
     Subtitle,
@@ -601,16 +601,21 @@ mod win {
 /// only, a demuxer of [`DEMUXERS`] (or the one subtitle demuxer of [`SUBTITLE_DEMUXERS`]), at most `max_pixels` in a decoded picture. `demuxer` fixes the demuxer; the
 /// whitelist stays as a second guard, because libavformat also checks a fixed demuxer against it.
 pub fn input_args(demuxer: Option<&str>, max_pixels: u64) -> Vec<String> {
-    let list = demuxer
-        .filter(|d| SUBTITLE_DEMUXERS.contains(d))
-        .unwrap_or(DEMUXERS);
+    let (list, decoders) = match demuxer {
+        Some(d) if SUBTITLE_DEMUXERS.contains(&d) => (d, DECODERS),
+        Some(d) => IMAGE_DEMUXERS
+            .into_iter()
+            .find(|i| i.0 == d)
+            .unwrap_or((DEMUXERS, DECODERS)),
+        None => (DEMUXERS, DECODERS),
+    };
     let mut a: Vec<String> = [
         "-protocol_whitelist",
         INPUT_PROTOCOL,
         "-format_whitelist",
         list,
         "-codec_whitelist",
-        DECODERS,
+        decoders,
     ]
     .map(Into::into)
     .into();
@@ -699,6 +704,50 @@ pub const DECODERS: &str = "h264,libopenh264,hevc,vp8,libvpx,vp9,libvpx-vp9,av1,
 /// name must fail there. A run with one of them has only that one in its whitelist. Never `vobsub`: it
 /// opens the `.sub` file that belongs to an `.idx` file.
 pub const SUBTITLE_DEMUXERS: [&str; 3] = ["srt", "ass", "webvtt"];
+
+/// The demuxers of PNG, WebP and GIF images (REQ-MED-030), each with the one decoder that it needs. They are not in
+/// [`DEMUXERS`], and the WebP and GIF decoders are not in [`DECODERS`]: only a file with the first bytes of the format
+/// gets them, and such a run has no other demuxer and no other decoder in its whitelists. They read only their input
+/// (`img2dec.c`, `is_pipe`). `webp` stays for the same reason as `tiff` in [`DECODERS`]: CVE-2026-125098 is a leak into
+/// the shown image. The decoder does not initialise the alpha plane for a short `ALPH` chunk (fixed in ffmpeg 7.1.6 and
+/// 9.1).
+pub const IMAGE_DEMUXERS: [(&str, &str); 3] = [
+    ("png_pipe", "png"),
+    ("webp_pipe", "webp"),
+    ("gif_pipe", "gif"),
+];
+
+/// The input options of the encode run of a slideshow (B5), before `-i` [`INPUT`]: raw 4:2:0 frames of `w` × `h` at
+/// `rate` frames/s, which the daemon checked and writes into the pipe. `rawvideo` is alone in both whitelists: the run
+/// parses nothing, the bytes are the pixels.
+pub fn raw_input_args((w, h): (u32, u32), rate: u32) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-protocol_whitelist",
+        INPUT_PROTOCOL,
+        "-format_whitelist",
+        "rawvideo",
+        "-codec_whitelist",
+        "rawvideo",
+    ]
+    .map(Into::into)
+    .into();
+    #[cfg(windows)]
+    a.extend(["-fd".into(), "0".into()]);
+    a.extend(
+        [
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "yuv420p",
+            "-video_size",
+            &format!("{w}x{h}"),
+            "-framerate",
+            &rate.to_string(),
+        ]
+        .map(Into::into),
+    );
+    a
+}
 
 /// The `ffmpeg` demuxer for a container, one of [`DEMUXERS`].
 pub fn demuxer(c: Container) -> Option<&'static str> {
@@ -1273,6 +1322,17 @@ mod tests {
         let a = input_args(Some("matroska"), 1).join(" ");
         assert!(a.contains(&format!("-format_whitelist {DEMUXERS} ")), "{a}");
         assert!(!DEMUXERS.split(',').any(|d| SUBTITLE_DEMUXERS.contains(&d)));
+    }
+
+    /// A PNG or WebP run has only its own demuxer and decoder in the whitelists.
+    #[test]
+    fn b5_image_demuxer_whitelist() {
+        for (d, c) in IMAGE_DEMUXERS {
+            let a = input_args(Some(d), 1).join(" ");
+            let want = format!("-format_whitelist {d} -codec_whitelist {c} ");
+            assert!(a.contains(&want), "{a}");
+            assert!(!DEMUXERS.split(',').any(|x| x == d), "{d}");
+        }
     }
 
     /// The subtitle demuxers are only for side-car files. An SRT file with a media name is

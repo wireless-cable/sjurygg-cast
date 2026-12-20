@@ -1,6 +1,6 @@
 //! Backend trait and its castv2 and fcast implementations (ARCHITECTURE.md §3.3, §3.5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ use fcast_sender_sdk::device::{
 use sjurygg_core::device::sanitize_device_text;
 use sjurygg_core::settings::Protocol;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
 /// The daemon's one FCast SDK context (REQ-ARC-004). It is never dropped: a tokio runtime that is dropped inside
@@ -332,10 +332,69 @@ struct Playback {
     duration: Option<f64>,
 }
 
-/// The SDK calls this from its own tasks, which must not block. It queues every event; a forward task passes them
-/// to the session's bounded channel and drops only `Status` events when that channel is full.
+/// The most events that wait for the session. The session does not read events during a load (ffprobe, the start
+/// of a transcode), and a hostile receiver can send events without end (#34).
+const INBOX: usize = 64;
+
+/// The events from the SDK that wait for the forward task.
+#[derive(Default)]
+struct Queue {
+    events: VecDeque<BackendEvent>,
+    /// The queue overflowed and holds `Lost`: all later events are dropped.
+    lost: bool,
+    /// The handler is gone: the forward task ends when the queue is empty.
+    closed: bool,
+}
+
+impl Queue {
+    /// When the queue is full: queued `Status` events are dropped, a new `Status` is dropped, a new `Error` or
+    /// `Failed` replaces the newest queued one of its kind. Any other event that does not fit ends the connection.
+    fn push(&mut self, e: BackendEvent) {
+        if self.lost {
+            return;
+        }
+        if self.events.len() >= INBOX {
+            self.events
+                .retain(|q| !matches!(q, BackendEvent::Status { .. }));
+        }
+        if self.events.len() < INBOX {
+            self.events.push_back(e);
+            return;
+        }
+        let kind = std::mem::discriminant(&e);
+        let same = self
+            .events
+            .iter()
+            .rposition(|q| std::mem::discriminant(q) == kind);
+        match (&e, same) {
+            (BackendEvent::Status { .. }, _) => {}
+            (BackendEvent::Error(_) | BackendEvent::Failed(_), Some(i)) => {
+                self.events.remove(i);
+                self.events.push_back(e);
+            }
+            _ => {
+                tracing::info!(
+                    "the FCast receiver sends too many events; the connection is closed"
+                );
+                self.lost = true;
+                self.events.push_back(BackendEvent::Lost);
+            }
+        }
+    }
+}
+
+/// The queue of the SDK events and the wake-up of the forward task.
+#[derive(Default)]
+struct Inbox {
+    queue: Mutex<Queue>,
+    wake: Notify,
+}
+
+/// The SDK calls this from its own tasks, which must not block. It puts each event in a bounded queue
+/// (`Queue::push`); a forward task passes them to the session's bounded channel and drops only `Status` events when
+/// that channel is full.
 struct Handler {
-    tx: mpsc::UnboundedSender<BackendEvent>,
+    inbox: Arc<Inbox>,
     connected: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
     playback: Mutex<Playback>,
     /// Set by `Failed`, cleared when an item buffers or plays: a later end of the failed item is not a second end.
@@ -353,10 +412,24 @@ impl Handler {
         capacity: usize,
         ready: oneshot::Sender<Result<(), String>>,
     ) -> (Arc<Self>, mpsc::Receiver<BackendEvent>) {
-        let (tx, mut queued) = mpsc::unbounded_channel();
+        let inbox = Arc::new(Inbox::default());
         let (out, events) = mpsc::channel(capacity);
+        let queued = inbox.clone();
         tokio::spawn(async move {
-            while let Some(e) = queued.recv().await {
+            loop {
+                let (next, closed) = {
+                    let mut q = queued.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    (q.events.pop_front(), q.closed)
+                };
+                let Some(e) = next else {
+                    if closed {
+                        return;
+                    }
+                    tokio::select! {
+                        () = queued.wake.notified() => continue,
+                        () = out.closed() => return,
+                    }
+                };
                 let gone = match e {
                     BackendEvent::Status { .. } => {
                         matches!(out.try_send(e), Err(mpsc::error::TrySendError::Closed(_)))
@@ -369,7 +442,7 @@ impl Handler {
             }
         });
         let h = Self {
-            tx,
+            inbox,
             connected: Mutex::new(Some(ready)),
             playback: Mutex::default(),
             failed: AtomicBool::new(false),
@@ -387,7 +460,12 @@ impl Handler {
     }
 
     fn send(&self, e: BackendEvent) {
-        let _ = self.tx.send(e);
+        self.inbox
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(e);
+        self.inbox.wake.notify_one();
     }
 
     /// Receiver Desktop 3.0.4 sends nothing more after a playback error (fcastend, on Xvfb with v2, v3 and v4).
@@ -408,6 +486,18 @@ impl Handler {
                 duration: p.duration,
             });
         }
+    }
+}
+
+/// As the drop of a sender: the session gets the queued events, then the end of the channel.
+impl Drop for Handler {
+    fn drop(&mut self) {
+        self.inbox
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        self.inbox.wake.notify_one();
     }
 }
 
@@ -802,6 +892,46 @@ pub(crate) mod tests {
         });
         assert!(eof.await.is_ok(), "the connection stays open");
         Ok(())
+    }
+
+    /// #34: a receiver floods errors while the session does not read (a load). The queue stays bounded and keeps
+    /// the newest error of each kind; the connection stays.
+    #[tokio::test]
+    async fn fcast_error_flood_stays_bounded() {
+        let (h, mut rx) = Handler::new(1, oneshot::channel().0);
+        h.playback_state_changed(PlaybackState::Playing);
+        for i in 0..10_000 {
+            h.time_changed(f64::from(i));
+            h.command_error(ReceiverError::InvalidState);
+            h.playback_error(format!("bad {i}"));
+        }
+        assert!(h.inbox.queue.lock().map(|q| q.events.len()).unwrap_or(0) <= INBOX);
+        let got = drain(&mut rx).await;
+        assert!(got.len() <= INBOX + 1, "{} events", got.len());
+        assert!(!got.iter().any(|e| matches!(e, BackendEvent::Lost)));
+        assert!(
+            matches!(got.last(), Some(BackendEvent::Failed(w)) if w == "bad 9999"),
+            "{:?}",
+            got.last()
+        );
+    }
+
+    /// #34: a flood of events that cannot be merged ends the connection with one `Lost`.
+    #[tokio::test]
+    async fn fcast_end_flood_closes_the_connection() {
+        let (h, mut rx) = Handler::new(1, oneshot::channel().0);
+        for _ in 0..10_000 {
+            h.playback_stopped();
+        }
+        let got = drain(&mut rx).await;
+        assert!(got.len() <= INBOX + 1, "{} events", got.len());
+        assert_eq!(
+            got.iter()
+                .filter(|e| matches!(e, BackendEvent::Lost))
+                .count(),
+            1
+        );
+        assert!(matches!(got.last(), Some(BackendEvent::Lost)));
     }
 
     #[tokio::test]

@@ -65,6 +65,13 @@ impl<T> Queue<T> {
         self.current()
     }
 
+    /// Makes item `i` current. Without such an item, nothing changes.
+    pub fn set_current(&mut self, i: usize) {
+        if i < self.items.len() {
+            self.current = i;
+        }
+    }
+
     pub fn items(&self) -> &[T] {
         &self.items
     }
@@ -146,6 +153,10 @@ mod tests {
         assert_eq!(q.go_next(), None);
         assert_eq!(q.current_index(), Some(2));
         assert_eq!(q.go_previous(), Some(&"a"));
+        q.set_current(2);
+        assert_eq!(q.current(), Some(&"b"));
+        q.set_current(3);
+        assert_eq!(q.current_index(), Some(2));
     }
 
     #[test]

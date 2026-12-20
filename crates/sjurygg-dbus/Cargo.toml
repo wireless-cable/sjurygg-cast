@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 sjurygg-core = { path = "../sjurygg-core" }
 serde = { version = "1.0.229", features = ["derive"] }
-zbus = { version = "6.6", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
+zbus = { version = "6.7", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
 # The socket halves of a peer connection (`peer`).
 async-trait = "0.1.92"
 tokio = { version = "1.54.1", features = ["io-util", "time"] }

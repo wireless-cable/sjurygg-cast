@@ -4,7 +4,7 @@
 //! [`SessionState`] on [`Session::state`]. The task owns the queue, the backend connection and the state machine of
 //! `sjurygg_core::session`. It ends in `Stopped` or `Failed`; the last state stays readable on the `watch` channel.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::{Future, pending};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -16,8 +16,9 @@ use sjurygg_core::device::sanitize_device_text;
 use sjurygg_core::plan::Capabilities;
 use sjurygg_core::queue::Queue;
 use sjurygg_core::session::{Effect, Event, PAUSE_INHIBIT_MINUTES, SessionError, State};
-use sjurygg_core::settings::{DeviceLimit, Gpu, ImageAdvance, Protocol};
+use sjurygg_core::settings::{DeviceLimit, Gpu, ImageAdvance, ImageTransition, Protocol};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::backend::{
@@ -128,6 +129,8 @@ pub struct SessionConfig {
     pub max_pause: Duration,
     /// When an image gives way to the next item (REQ-SET-003, REQ-CST-022).
     pub image_advance: ImageAdvance,
+    /// The transition between two images of a slideshow (REQ-SET-004).
+    pub image_transition: ImageTransition,
     /// REQ-NET-011: the time after a load in which the device must connect to the HTTP server.
     pub fetch_wait: Duration,
     /// REQ-CST-008: the device buffers at one position, and reads no data, for this long: the session stops.
@@ -144,6 +147,75 @@ pub struct SessionConfig {
 
 /// An IDLE ERROR this long or less before the end of the item counts as its normal end.
 const END_MARGIN: f64 = 10.0;
+
+/// REQ-CST-022: the image time starts at most this long after the device took the image, also when the device still
+/// reads it.
+const IMAGE_LOAD_LIMIT: Duration = Duration::from_secs(60);
+
+/// REQ-CST-022: the end of the image `time` for a LOAD at `since` and the last data of the HTTP server at `last`.
+fn image_end(since: Instant, last: Instant, time: Duration) -> Instant {
+    last.min(since + IMAGE_LOAD_LIMIT) + time
+}
+
+/// The slideshow that the device plays (REQ-CST-023): one stream for the queue items `first` … `first + count − 1`.
+struct Slides {
+    first: usize,
+    count: usize,
+    /// Seconds for each picture.
+    period: u32,
+    /// Gives the places in the show of the pictures that cannot be read. `None` when no more can come.
+    failed: Option<mpsc::UnboundedReceiver<(usize, String)>>,
+    /// The places that `failed` gave. The screen shows the picture before each one.
+    bad: BTreeSet<usize>,
+    /// The place that the user selected, until the device reports a position in it, at most until this time. Before
+    /// the seek, a late status has the old position.
+    target: Option<(usize, Instant)>,
+}
+
+/// A receiver can report a little less than the position of a seek.
+const SLOT_MARGIN: f64 = 0.25;
+/// The longest time that a late status cannot change the picture that the user selected.
+const TARGET_LIMIT: Duration = Duration::from_secs(10);
+
+impl Slides {
+    /// The place of the picture at `position` seconds of the stream.
+    fn place(&self, position: f64) -> usize {
+        let i = ((position + SLOT_MARGIN) / f64::from(self.period)).max(0.0) as usize;
+        i.min(self.count - 1)
+    }
+
+    /// The start of the picture at `place` in the stream.
+    fn start(&self, place: usize) -> f64 {
+        place as f64 * f64::from(self.period)
+    }
+
+    /// The place of the picture on the screen at `place`: the last one that sjurygg can read. The screen is black
+    /// when there is none, and the failed picture stays the current item.
+    fn shown(&self, place: usize) -> usize {
+        let readable = |p: &usize| !self.bad.contains(p);
+        (0..=place).rev().find(readable).unwrap_or(place)
+    }
+
+    /// The next or the previous readable place, seen from the picture on the screen at `place`.
+    fn adjacent(&self, place: usize, next: bool) -> Option<usize> {
+        let readable = |p: &usize| !self.bad.contains(p);
+        if next {
+            (place + 1..self.count).find(readable)
+        } else {
+            (0..place).rev().find(readable)
+        }
+    }
+
+    /// The queue index of the picture that shows at `position`, or `None` while the device still seeks.
+    fn index_at(&mut self, position: f64, now: Instant) -> Option<usize> {
+        let place = self.place(position);
+        if self.target.is_some_and(|(t, end)| t != place && now < end) {
+            return None;
+        }
+        self.target = None;
+        Some(self.first + self.shown(place))
+    }
+}
 
 /// REQ-CST-008. Evidence: a TV that went to its home screen sent BUFFERING, then nothing, and stopped reading the
 /// HTTP socket.
@@ -172,6 +244,7 @@ impl SessionConfig {
             tools: Tools::new(Gpu::Auto),
             max_pause: crate::transcode::MAX_PAUSE,
             image_advance: ImageAdvance::default(),
+            image_transition: ImageTransition::default(),
             fetch_wait: Duration::from_secs(sjurygg_core::session::FETCH_WAIT_SECONDS),
             stall_limit: STALL_LIMIT,
             key_changed: None,
@@ -203,6 +276,17 @@ pub fn spawn_with<B: Backend>(
     http: Http,
     cfg: SessionConfig,
 ) -> Session {
+    let (actor, session) = actor::<B>(target, files, http, cfg);
+    tokio::spawn(actor.run());
+    session
+}
+
+fn actor<B: Backend>(
+    target: Target,
+    files: Vec<QueueItem>,
+    http: Http,
+    cfg: SessionConfig,
+) -> (Actor<B>, Session) {
     let (cmd_tx, cmds) = mpsc::channel(16);
     let (err_tx, errors) = mpsc::channel(16);
     let queue = Queue::new(files);
@@ -233,7 +317,11 @@ pub fn spawn_with<B: Backend>(
         paused_since: None,
         end: None,
         image: false,
+        show: None,
+        alone_until: 0,
         image_deadline: None,
+        load_sent: None,
+        ahead: None,
         fetch_deadline: None,
         buffering: None,
         stall_deadline: None,
@@ -263,12 +351,12 @@ pub fn spawn_with<B: Backend>(
         tx: state_tx,
         err_tx,
     };
-    tokio::spawn(actor.run());
-    Session {
+    let session = Session {
         commands: cmd_tx,
         state,
         errors,
-    }
+    };
+    (actor, session)
 }
 
 /// Device and error text for a log line or `ErrorInfo.reason`: no control characters, no token (B4, §8.2).
@@ -287,7 +375,7 @@ fn clean(e: impl std::fmt::Display) -> String {
 
 /// ARCHITECTURE.md §8.2: no full path in a log line. Each word with a `/` that is not a URL keeps only the part
 /// after the last `/`. A URL token is already `<token>` (`clean`).
-fn no_paths(text: &str) -> String {
+pub(crate) fn no_paths(text: &str) -> String {
     let words = text.split(' ').map(|w| match w.rsplit_once('/') {
         Some((_, name)) if !w.contains("://") => name,
         _ => w,
@@ -308,6 +396,8 @@ enum Wake<B> {
     FetchTimer,
     /// REQ-CST-008: check for a stalled session.
     StallTimer,
+    /// A picture of the slideshow cannot be read: its place and the reason. `None`: no more come.
+    Picture(Option<(usize, String)>),
     /// ffmpeg ended: `true` for a success.
     Ffmpeg(bool),
 }
@@ -338,8 +428,18 @@ struct Actor<B> {
     end: Option<&'static str>,
     /// The current item is an image (REQ-CST-022). The device status does not move its state.
     image: bool,
+    /// The slideshow in the published stream. To the state machine it is a video.
+    show: Option<Slides>,
+    /// The queue items before this index are pictures of a slideshow that failed before it showed. They go one by one, so
+    /// that each of them does not start a new slideshow that fails.
+    alone_until: usize,
     /// The end of the image time. It runs only in `Playing`, and starts again after a pause.
     image_deadline: Option<Instant>,
+    /// When the LOAD of the current item went to the device. `None` before it, and for a YouTube video.
+    load_sent: Option<Instant>,
+    /// The next item when it is an image: its path, and the task that converts it ([`sources::ahead`]) while the
+    /// current image shows. The drop of the set ends the task.
+    ahead: Option<(PathBuf, JoinSet<Option<sources::Ready>>)>,
     /// REQ-NET-011: the device must connect to the HTTP server before this time.
     fetch_deadline: Option<Instant>,
     /// REQ-CST-008: the device reports BUFFERING at this position since this time.
@@ -414,6 +514,7 @@ impl<B: Backend> Actor<B> {
                 self.on_command(c).await;
                 continue;
             }
+            self.prepare_next();
             self.publish();
             let wake = {
                 let Self {
@@ -425,8 +526,10 @@ impl<B: Backend> Actor<B> {
                     fetch_deadline,
                     stall_deadline,
                     hls,
+                    show,
                     ..
                 } = &mut self;
+                let failed = show.as_mut().and_then(|s| s.failed.as_mut());
                 tokio::select! {
                     r = async { match connecting.as_mut() { Some(f) => f.await, None => pending().await } } =>
                         Wake::Connected(r),
@@ -442,6 +545,8 @@ impl<B: Backend> Actor<B> {
                         Wake::FetchTimer,
                     () = async { match *stall_deadline { Some(d) => sleep_until(d).await, None => pending().await } } =>
                         Wake::StallTimer,
+                    p = async { match failed { Some(f) => f.recv().await, None => pending().await } } =>
+                        Wake::Picture(p),
                     ok = async { match hls.as_mut() { Some(h) => h.ended().await, None => pending().await } } =>
                         Wake::Ffmpeg(ok),
                 }
@@ -460,7 +565,10 @@ impl<B: Backend> Actor<B> {
                     self.pending.push_back(Event::PauseTimeout);
                 }
                 Wake::ImageTimer => {
-                    self.image_deadline = None;
+                    self.image_deadline = self.image_still_shows();
+                    if self.image_deadline.is_some() {
+                        continue;
+                    }
                     let has_next = self.queue.has_next();
                     // The last image ends the queue: the device stops showing it.
                     self.stop_media |= !has_next;
@@ -500,6 +608,12 @@ impl<B: Backend> Actor<B> {
                         None => {}
                     }
                 }
+                Wake::Picture(Some((place, why))) => self.on_failed_picture(place, why),
+                Wake::Picture(None) => {
+                    if let Some(s) = &mut self.show {
+                        s.failed = None;
+                    }
+                }
                 // A success: the playlist is complete, and the device plays it to the end.
                 Wake::Ffmpeg(true) => {}
                 Wake::Ffmpeg(false) => self.on_ffmpeg_failed().await,
@@ -525,17 +639,60 @@ impl<B: Backend> Actor<B> {
         self.publish();
     }
 
+    /// Starts the work on the next item while an image shows. The work for an item that is no longer the next one ends.
+    fn prepare_next(&mut self) {
+        let shows = matches!(self.state, State::Playing | State::Paused { .. });
+        if !self.image || !shows {
+            return;
+        }
+        let next = self.queue.current_index().map(|i| i + 1);
+        let Some(q) = next
+            .and_then(|i| self.queue.items().get(i))
+            .filter(|q| q.web.is_none())
+        else {
+            self.ahead = None;
+            return;
+        };
+        if self.ahead.as_ref().is_some_and(|(p, _)| *p == q.path) {
+            return;
+        }
+        let (path, cfg) = (q.path.clone(), self.cfg.clone());
+        let mut task = JoinSet::new();
+        task.spawn(async move { sources::ahead(&path, &cfg).await });
+        self.ahead = Some((q.path.clone(), task));
+    }
+
+    /// REQ-CST-022, at the end of the image time: the new end when the device read data of the image after the time
+    /// started, else `None`. No receiver reports that an image shows: FCast v2 and v3 send nothing after the load.
+    /// Each receiver is black until it has the whole file, so the time counts from the last data that the HTTP
+    /// server sent. A device that reads nothing, or never stops reading, does not hold the queue.
+    fn image_still_shows(&self) -> Option<Instant> {
+        let since = self.load_sent?;
+        let time = self.cfg.image_advance.timer_seconds()?;
+        let last = self.lease.as_ref()?.last_data();
+        if last < since {
+            tracing::info!("the device did not read the picture");
+        }
+        let end = image_end(since, last, Duration::from_secs(u64::from(time)));
+        (end > Instant::now()).then_some(end)
+    }
+
     fn publish(&self) {
         let now = SessionState {
             state: self.state,
             end: self.end,
             queue: self.queue.items().to_vec(),
             current: self.queue.current_index(),
-            position: self.position,
-            duration: self.duration,
+            // A slideshow has no time line for a client, as a single picture.
+            position: if self.show.is_some() {
+                0.0
+            } else {
+                self.position
+            },
+            duration: self.duration.filter(|_| self.show.is_none()),
             error: self.error.clone(),
             inhibit: self.inhibit,
-            transcode: self.hls.is_some(),
+            transcode: self.hls.is_some() && self.show.is_none(),
             text_tracks: self
                 .tracks
                 .iter()
@@ -633,7 +790,14 @@ impl<B: Backend> Actor<B> {
                     self.queue.go_next();
                     self.load(0.0).await;
                 }
-                Effect::ReloadAtPosition => self.load(self.position).await,
+                Effect::ReloadAtPosition => {
+                    // The position is the one of the stream: the same show loads again.
+                    if let Some(s) = &self.show {
+                        self.queue.set_current(s.first);
+                        self.alone_until = 0;
+                    }
+                    self.load(self.position).await;
+                }
                 Effect::HoldInhibit => self.inhibit = true,
                 Effect::ReleaseInhibit => self.inhibit = false,
                 Effect::StartPauseTimer => {
@@ -762,8 +926,10 @@ impl<B: Backend> Actor<B> {
         self.offset = 0.0;
         self.seek_to = None;
         self.image = false;
+        self.show = None;
         self.image_deadline = None;
         self.fetch_deadline = None;
+        self.load_sent = None;
         // REQ-WEB-050: the device gets a YouTube video from YouTube, never from the HTTP server of sjurygg.
         let youtube = self
             .queue
@@ -775,6 +941,8 @@ impl<B: Backend> Actor<B> {
             return;
         };
         let mut later = VecDeque::new();
+        // When the last Next came before the end of the load. It runs after the load.
+        let mut next = None;
         let r = {
             let load = self.try_load(start);
             tokio::pin!(load);
@@ -783,13 +951,31 @@ impl<B: Backend> Actor<B> {
                     r = &mut load => break Some(r),
                     c = cmds.recv() => match c {
                         Some(SessionCommand::Stop) | None => break None,
-                        Some(c) => later.push_back(c.taken()),
+                        Some(c) => {
+                            if matches!(c, SessionCommand::Next) {
+                                next = Some(Instant::now());
+                            }
+                            later.push_back(c.taken());
+                        }
                     },
                 }
             }
         };
         self.cmds = Some(cmds);
         self.deferred.extend(later);
+        if let (Some(sent), Some(l)) = (self.load_sent, &self.lease)
+            && (r.is_none() || next.is_some_and(|n| n >= sent))
+        {
+            let yes = |b: bool| if b { "yes" } else { "no" };
+            tracing::info!(
+                "{} came while the device did not answer the LOAD. The LOAD waited {:.1} s. The device connected to \
+                 the HTTP server in this session: {}. It read data of this item: {}",
+                if r.is_none() { "a Stop" } else { "a Next" },
+                sent.elapsed().as_secs_f64(),
+                yes(l.reached()),
+                yes(l.last_data() >= sent),
+            );
+        }
         let Some(r) = r else {
             // The load is dropped: ffprobe is killed, the device request is not awaited. Its URLs end now.
             if let Some(l) = &self.lease {
@@ -809,8 +995,8 @@ impl<B: Backend> Actor<B> {
             self.fetch_deadline = Some(Instant::now() + self.cfg.fetch_wait);
         }
         match r {
-            // An image shows when the device has it. The time does not wait for a device status: what each device
-            // reports for an image differs.
+            // The state does not wait for a device status: what each device reports for an image differs.
+            // `image_still_shows` corrects the image time.
             Ok(()) if self.image => self.pending.push_back(Event::MediaPlaying),
             Ok(()) => {}
             // The connection is gone, not the item.
@@ -848,6 +1034,7 @@ impl<B: Backend> Actor<B> {
 
     /// `Err(Ok(text))` is an item problem, `Err(Err(e))` a device answer.
     async fn try_load(&mut self, start: f64) -> Result<(), Result<String, CastError>> {
+        let ahead = self.ahead.take();
         self.tool_missing = false;
         self.no_sandbox = false;
         self.fetch_blocked = false;
@@ -860,11 +1047,23 @@ impl<B: Backend> Actor<B> {
         if let Some(web) = web {
             return self.load_web(web, title, start).await;
         }
+        if let Some(n) = self.cfg.image_advance.timer_seconds()
+            && self.load_show(n, start).await?
+        {
+            return Ok(());
+        }
         let lease = self
             .lease
             .as_ref()
             .ok_or_else(|| Ok("the HTTP server is closed".to_owned()))?;
-        let prepared = match sources::prepare(&path, lease, &self.cfg, start).await {
+        // The work for another item is dropped: the queue changed.
+        let ahead = match ahead {
+            Some((p, mut task)) if p == path => {
+                task.join_next().await.and_then(Result::ok).flatten()
+            }
+            _ => None,
+        };
+        let prepared = match sources::prepare(&path, lease, &self.cfg, start, ahead).await {
             Ok(p) => p,
             Err(e) => {
                 self.tracks.clear();
@@ -928,8 +1127,130 @@ impl<B: Backend> Actor<B> {
         self.image = prepared.image;
         self.duration = prepared.duration;
         self.offset = if transcoded { start } else { 0.0 };
+        self.load_sent = Some(Instant::now());
         let b = self.backend.as_mut().ok_or(Err(CastError::Closed))?;
         b.load(&item).await.map_err(Err)
+    }
+
+    /// REQ-CST-023: the pictures from the current item on as one stream, from `start` seconds on. `false`: the current
+    /// item is not the first of two or more pictures.
+    async fn load_show(
+        &mut self,
+        period: u32,
+        start: f64,
+    ) -> Result<bool, Result<String, CastError>> {
+        let (Some(first), Some(lease)) = (self.queue.current_index(), &self.lease) else {
+            return Ok(false);
+        };
+        if first < self.alone_until {
+            return Ok(false);
+        }
+        let paths = self.queue.items()[first..]
+            .iter()
+            .take_while(|q| q.web.is_none())
+            .take(crate::transcode::show_limit(period))
+            .map(|q| q.path.clone())
+            .collect();
+        let show = sources::prepare_show(paths, period, lease, &self.cfg, start).await;
+        let p = match show {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(false),
+            Err((count, e)) => {
+                tracing::warn!("no slideshow, the pictures go one by one: {e}");
+                self.alone_until = first + count;
+                return Ok(false);
+            }
+        };
+        // Until it plays.
+        self.alone_until = first + p.count;
+        let item = PlayItem {
+            url: p.item.url.clone(),
+            mime: "application/vnd.apple.mpegurl".to_owned(),
+            // The device gets one title for the whole stream, and it is wrong from the second picture on.
+            title: None,
+            start,
+            text_track: None,
+        };
+        self.published = Some(p.item);
+        self.hls = Some(p.hls);
+        self.tracks.clear();
+        let show = Slides {
+            first,
+            count: p.count,
+            period,
+            failed: Some(p.failed),
+            bad: BTreeSet::new(),
+            target: None,
+        };
+        self.duration = Some(show.start(p.count));
+        self.queue.set_current(first + show.place(start));
+        self.show = Some(show);
+        self.load_sent = Some(Instant::now());
+        let b = self.backend.as_mut().ok_or(Err(CastError::Closed))?;
+        b.load(&item).await.map_err(Err)?;
+        Ok(true)
+    }
+
+    /// A picture of the slideshow cannot be read. The stream goes on with the picture before it. The error can come later
+    /// than the place, so the current item can change here.
+    fn on_failed_picture(&mut self, place: usize, why: String) {
+        let Some(s) = &mut self.show else { return };
+        s.bad.insert(place);
+        let now = s.target.map_or_else(|| s.place(self.position), |t| t.0);
+        self.queue.set_current(s.first + s.shown(now));
+        let item = Some(s.first + place);
+        self.show_error(ErrorInfo {
+            kind: SessionError::ItemFailed,
+            item,
+            reason: clean(why),
+        });
+        self.publish();
+    }
+
+    /// Next or Previous: to the adjacent picture in the running slideshow, else the load of the adjacent item.
+    async fn step(&mut self, next: bool) -> Result<(), CastError> {
+        self.alone_until = 0;
+        let runs = matches!(
+            self.state,
+            State::Playing | State::Paused { .. } | State::Buffering
+        );
+        let place = |s: &Slides| {
+            let at = self.queue.current_index()?.checked_sub(s.first)?;
+            s.adjacent(at, next).filter(|_| runs)
+        };
+        if let Some(s) = &mut self.show
+            && let Some(to) = place(s)
+            && let Some(b) = self.backend.as_mut()
+        {
+            let at = s.start(to);
+            b.seek(at).await?;
+            s.target = Some((to, Instant::now() + TARGET_LIMIT));
+            self.queue.set_current(s.first + to);
+            self.position = at;
+            return Ok(());
+        }
+        // The end of the slideshow: the failed pictures there are no items to go to.
+        if let Some(s) = self.show.as_ref().filter(|_| runs) {
+            let edge = if next { s.first + s.count - 1 } else { s.first };
+            let more = if next {
+                edge + 1 < self.queue.items().len()
+            } else {
+                edge > 0
+            };
+            if !more {
+                return Ok(());
+            }
+            self.queue.set_current(edge);
+        }
+        let moved = if next {
+            self.queue.go_next()
+        } else {
+            self.queue.go_previous()
+        };
+        if moved.is_some() {
+            self.jump().await;
+        }
+        Ok(())
     }
 
     /// REQ-WEB-010: a web video plays through the relay of the daemon. The receiver gets only the token URL; no
@@ -976,6 +1297,7 @@ impl<B: Backend> Actor<B> {
         self.image = false;
         self.duration = None;
         self.offset = 0.0;
+        self.load_sent = Some(Instant::now());
         let b = self.backend.as_mut().ok_or(Err(CastError::Closed))?;
         b.load(&item).await.map_err(Err)
     }
@@ -1024,6 +1346,10 @@ impl<B: Backend> Actor<B> {
 
     fn on_backend(&mut self, e: Option<BackendEvent>) {
         use State as S;
+        // The next item is the one after the show, also when the last status was before its last picture.
+        if let (Some(s), Some(BackendEvent::Ended(IdleReason::Finished))) = (&self.show, &e) {
+            self.queue.set_current(s.first + s.count - 1);
+        }
         let has_next = self.queue.has_next();
         // fcastend: an FCast playback error during the item ends it as a Cast IDLE ERROR does. While the item loads,
         // and when no item plays, it stays a device error.
@@ -1057,6 +1383,15 @@ impl<B: Backend> Actor<B> {
                     self.stall_deadline = Some(now + self.cfg.stall_limit);
                 }
                 self.position = self.offset + position;
+                // An IDLE status can say 0.
+                if state != PlayerState::Idle
+                    && let Some(i) = self
+                        .show
+                        .as_mut()
+                        .and_then(|s| s.index_at(position, Instant::now()))
+                {
+                    self.queue.set_current(i);
+                }
                 if state != PlayerState::Idle {
                     (self.play_before, self.play_position) = (self.play_position, self.position);
                 } else if position == 0.0
@@ -1076,6 +1411,9 @@ impl<B: Backend> Actor<B> {
                         if std::mem::take(&mut self.pause_after_load) {
                             // Runs after `MediaPlaying`: pending events go before deferred commands.
                             self.deferred.push_back(SessionCommand::Pause);
+                        }
+                        if self.show.is_some() {
+                            self.alone_until = 0;
                         }
                         Some(Event::MediaPlaying)
                     }
@@ -1101,6 +1439,12 @@ impl<B: Backend> Actor<B> {
                 // duration of its own playlist: also the normal end.
                 // Also in Paused and Buffering: the core ends the item there too, and the queue goes on.
                 let live = self.hls.as_ref().is_some_and(|h| h.vod().is_none());
+                if self.image {
+                    tracing::info!(
+                        "the device could not show the picture: {}",
+                        no_paths(self.device_error.as_deref().unwrap_or("no reason given"))
+                    );
+                }
                 if matches!(self.state, S::Playing | S::Paused { .. } | S::Buffering)
                     && !live
                     && self
@@ -1135,7 +1479,12 @@ impl<B: Backend> Actor<B> {
             }
             Some(BackendEvent::Error(why) | BackendEvent::Failed(why)) => {
                 let why = clean(why);
-                tracing::info!("device error: {why}");
+                // A receiver can send the same error without end: only the first one is logged at info.
+                if self.device_error.as_deref() == Some(why.as_str()) {
+                    tracing::debug!("device error: {why}");
+                } else {
+                    tracing::info!("device error: {why}");
+                }
                 self.device_error = Some(why);
                 None
             }
@@ -1148,6 +1497,7 @@ impl<B: Backend> Actor<B> {
     /// and the load after the (re)connect starts the moved queue at 0 s.
     async fn jump(&mut self) {
         self.position = 0.0;
+        self.show = None;
         self.pause_after_load = false;
         // A jump of the user starts the item with subtitles off, also the same file again.
         self.track_on = None;
@@ -1192,8 +1542,8 @@ impl<B: Backend> Actor<B> {
 
     /// A value that is not finite is ignored. The position is limited to 0 s … the duration − 1 s.
     async fn seek(&mut self, s: f64) -> Result<(), CastError> {
-        // An image has no time line.
-        if !s.is_finite() || self.image {
+        // An image and a slideshow have no time line for the user.
+        if !s.is_finite() || self.image || self.show.is_some() {
             return Ok(());
         }
         let s = s.clamp(
@@ -1259,18 +1609,12 @@ impl<B: Backend> Actor<B> {
                 ..
             } => {
                 self.queue.replace(files);
+                self.alone_until = 0;
                 self.jump().await;
                 Ok(())
             }
-            C::Next if self.queue.go_next().is_some() => {
-                self.jump().await;
-                Ok(())
-            }
-            C::Previous if self.queue.go_previous().is_some() => {
-                self.jump().await;
-                Ok(())
-            }
-            C::Next | C::Previous => Ok(()),
+            C::Next => self.step(true).await,
+            C::Previous => self.step(false).await,
             C::Stop => {
                 self.track_on = None;
                 self.stop_media = true;
@@ -1333,6 +1677,52 @@ impl<B: Backend> Actor<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-CST-022: the end of the image time follows the last data of the image, for at most `IMAGE_LOAD_LIMIT`.
+    #[tokio::test(start_paused = true)]
+    async fn ut_cst_022_image_end() {
+        let since = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(image_end(since, since + s(5), s(8)), since + s(13));
+        let late = since + s(600);
+        assert_eq!(image_end(since, late, s(8)), since + s(68));
+    }
+
+    /// REQ-CST-023: the picture from the position. After a seek, a status outside the target does not count, for at most
+    /// `TARGET_LIMIT`.
+    #[tokio::test(start_paused = true)]
+    async fn ut_cst_023_item_from_the_position() {
+        let mut s = Slides {
+            first: 2,
+            count: 3,
+            period: 8,
+            failed: None,
+            bad: BTreeSet::new(),
+            target: None,
+        };
+        let now = Instant::now();
+        let at = |s: &mut Slides, p: f64| s.index_at(p, now);
+        for (p, want) in [(0.0, 2), (7.5, 2), (7.9, 3), (8.0, 3), (16.0, 4), (99.0, 4)] {
+            assert_eq!(at(&mut s, p), Some(want), "{p}");
+        }
+        s.target = Some((0, now + TARGET_LIMIT));
+        assert_eq!(at(&mut s, 16.5), None, "a late status");
+        assert_eq!(at(&mut s, 0.1), Some(2));
+        assert_eq!(at(&mut s, 16.5), Some(4));
+        s.target = Some((0, now + TARGET_LIMIT));
+        assert_eq!(s.index_at(16.5, now + TARGET_LIMIT), Some(4));
+        // The picture at place 1 cannot be read: the one before it stays, and Next and Previous skip it.
+        s.bad.insert(1);
+        assert_eq!(at(&mut s, 8.0), Some(2));
+        assert_eq!(
+            (s.adjacent(0, true), s.adjacent(2, false)),
+            (Some(2), Some(0))
+        );
+        // No picture comes before it: the screen is black, and the failed item stays the current one.
+        s.bad.insert(0);
+        assert_eq!((at(&mut s, 0.0), at(&mut s, 8.0)), (Some(2), Some(3)));
+        assert_eq!((s.adjacent(1, true), s.adjacent(2, false)), (Some(2), None));
+    }
 
     /// REQ-CST-008: the stall ends the session after the limit; data within the limit starts the time again.
     #[tokio::test(start_paused = true)]
@@ -1545,6 +1935,18 @@ pub(crate) mod it {
         })
     }
 
+    impl Logs {
+        /// The lines of the calling test only. `#[tokio::test]` runs the session on the thread of the test.
+        fn own(&self) -> String {
+            let id = format!("{:?} ", std::thread::current().id());
+            let l = self.0.lock().map(|l| l.join("\n")).unwrap_or_default();
+            l.lines()
+                .filter_map(|t| t.strip_prefix(&id))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    }
+
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logs {
         fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
             struct Text(String);
@@ -1553,7 +1955,7 @@ pub(crate) mod it {
                     self.0.push_str(&format!("{v:?} "));
                 }
             }
-            let mut t = Text(String::new());
+            let mut t = Text(format!("{:?} ", std::thread::current().id()));
             e.record(&mut t);
             if let Ok(mut l) = self.0.lock() {
                 l.push(t.0);
@@ -1579,6 +1981,34 @@ pub(crate) mod it {
         assert_eq!(st.error.map(|e| e.kind), Some(SessionError::ItemFailed));
         let l = logs.0.lock().map(|l| l.join("\n")).unwrap_or_default();
         assert!(l.contains("logged.mp4") && l.contains("Internal"), "{l}");
+        Ok(())
+    }
+
+    /// A receiver that sends the same error again and again gives one info line (#41).
+    #[tokio::test]
+    async fn repeated_device_error_is_logged_once() -> io::Result<()> {
+        let logs = logs();
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut s = start(fake.addr()?, media(dir.path(), &["a.mp4"])?);
+        let mut peer = playing(&fake, &mut s).await?;
+        let flood = serde_json::json!({"type": "ERROR", "reason": "flood41"});
+        for _ in 0..100 {
+            peer.send(NS_MEDIA, TRANSPORT_ID, "*", flood.clone())
+                .await?;
+        }
+        // The session reads the events in order: when it is paused, it has read all errors.
+        push(&mut peer, 1, "PAUSED", None).await?;
+        until(&mut s, "Paused", |s| {
+            matches!(s.state, State::Paused { .. })
+        })
+        .await?;
+        let n = logs
+            .0
+            .lock()
+            .map(|l| l.iter().filter(|t| t.contains("flood41")).count())
+            .unwrap_or_default();
+        assert_eq!(n, 1);
         Ok(())
     }
 
@@ -2822,6 +3252,7 @@ pub(crate) mod it {
     /// limit (5 s).
     #[tokio::test]
     async fn stop_during_a_load_ends_the_session_at_once() -> io::Result<()> {
+        let logs = logs();
         let dir = tempfile::tempdir()?;
         let fake = FakeCast::start().await?;
         let mut s = start(fake.addr()?, media(dir.path(), &["a.mp4"])?);
@@ -2832,6 +3263,60 @@ pub(crate) mod it {
         let st = until(&mut s, "Stopped", |s| s.state == State::Stopped).await?;
         assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
         assert_eq!(st.end, Some("stopped"), "REQ-WEB-002");
+        let l = logs.own();
+        assert_eq!(l.matches("The LOAD waited 0.").count(), 1, "{l}");
+        assert!(l.contains("a Stop came") && !l.contains("a.mp4"), "{l}");
+        assert!(
+            l.contains("in this session: no. It read data of this item: no"),
+            "{l}"
+        );
+        Ok(())
+    }
+
+    /// A Next that comes while the LOAD waits gives one log line, also when the device read the file. A Next after the
+    /// answer gives none.
+    #[tokio::test]
+    async fn next_during_a_load_is_logged() -> io::Result<()> {
+        let logs = logs();
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut s = start(
+            fake.addr()?,
+            media(dir.path(), &["a.mp4", "b.mp4", "c.mp4"])?,
+        );
+        let mut peer = accept(&fake).await?;
+        let (m, _, url, _) = load(&mut peer).await?;
+        assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+        // The session takes the commands in order, also while the LOAD waits: the `ack` of the second one shows that it
+        // has the Next.
+        let (ack, taken) = oneshot::channel();
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        s.commands
+            .send(SessionCommand::Cast {
+                files: Vec::new(),
+                mode: CastMode::Append,
+                ack: Some(ack),
+            })
+            .await
+            .map_err(err)?;
+        taken.await.map_err(err)?;
+        peer.reply(&m, media_status(1, "PLAYING", None)).await?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "b.mp4");
+        peer.reply(&m, media_status(2, "PLAYING", None)).await?;
+        until(&mut s, "Playing", |s| {
+            s.state == State::Playing && s.current == Some(1)
+        })
+        .await?;
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        assert_eq!(load(&mut peer).await?.1, "c.mp4");
+        let l = logs.own();
+        assert_eq!(l.matches("The LOAD waited").count(), 1, "{l}");
+        assert!(l.contains("a Next came") && !l.contains(".mp4"), "{l}");
+        assert!(
+            l.contains("in this session: yes. It read data of this item: yes"),
+            "{l}"
+        );
         Ok(())
     }
 
@@ -3059,6 +3544,128 @@ pub(crate) mod it {
             "{:?}",
             st.map(|st| st.state)
         );
+        Ok(())
+    }
+
+    /// The messages of a Google TV for images before and after a video: IDLE without a reason answers the LOAD, the TV gets
+    /// the file, and PAUSED with the same `requestId` follows. At the next LOAD, the item before ends with IDLE
+    /// INTERRUPTED.
+    #[tokio::test]
+    async fn it_cst_022_images_on_a_google_tv() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut files = vec![image_file(dir.path(), "land.jpg")?];
+        files.extend(media(dir.path(), &["a.mp4"])?);
+        files.push(image_file(dir.path(), "rot6.jpg")?);
+        let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+            c.image_advance = ImageAdvance::AfterSeconds(1);
+        });
+        let interrupted = |id| {
+            let mut v = media_status(id, "IDLE", Some("INTERRUPTED"));
+            v["requestId"] = 0.into();
+            v
+        };
+        let mut peer = accept(&fake).await?;
+        let (m, _, url, _) = load(&mut peer).await?;
+        peer.reply(&m, media_status(1, "IDLE", None)).await?;
+        assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+        peer.reply(&m, media_status(1, "PAUSED", None)).await?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "a.mp4");
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", interrupted(1))
+            .await?;
+        peer.reply(&m, media_status(2, "PLAYING", None)).await?;
+        until(&mut s, "the video plays", |s| {
+            s.state == State::Playing && s.current == Some(1)
+        })
+        .await?;
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        let (m, title, url, _) = load(&mut peer).await?;
+        assert_eq!(title, "rot6.jpg");
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", interrupted(2))
+            .await?;
+        assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+        peer.reply(&m, media_status(3, "PAUSED", None)).await?;
+        // The image time of the last image ends the cast.
+        let stop = expect(&mut peer, "STOP").await?;
+        assert_eq!(stop.payload["mediaSessionId"], 3);
+        peer.reply(&stop, media_status(3, "IDLE", Some("CANCELLED")))
+            .await?;
+        peer.expect_app_stop().await?;
+        let st = until(&mut s, "the end", |s| s.state.is_terminal()).await?;
+        assert_eq!((st.current, st.end), (Some(2), Some("finished")));
+        Ok(())
+    }
+
+    /// The first answer of a Google TV, and the same status as a broadcast before or after it: the device still loads. None of them ends the cast, and a Stop from sjurygg names
+    /// the media session.
+    #[tokio::test]
+    async fn it_cst_022_image_load_answered_with_idle() -> io::Result<()> {
+        let idle = || media_status(1, "IDLE", None);
+        let mut broadcast = idle();
+        broadcast["requestId"] = 0.into();
+        for (before, after) in [(false, false), (false, true), (true, false)] {
+            let case = format!("broadcast before {before}, after {after}");
+            let dir = tempfile::tempdir()?;
+            let fake = FakeCast::start().await?;
+            let files = vec![image_file(dir.path(), "land.jpg")?];
+            let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+                c.image_advance = ImageAdvance::Manual;
+            });
+            let mut peer = accept(&fake).await?;
+            let (m, _, url, _) = load(&mut peer).await?;
+            if before {
+                peer.send(NS_MEDIA, TRANSPORT_ID, "*", broadcast.clone())
+                    .await?;
+            }
+            peer.reply(&m, idle()).await?;
+            if after {
+                peer.send(NS_MEDIA, TRANSPORT_ID, "*", broadcast.clone())
+                    .await?;
+            }
+            until(&mut s, "the image shows", |s| s.state != State::Loading).await?;
+            sleep(Duration::from_millis(300)).await;
+            assert_eq!(s.state.borrow().state, State::Playing, "{case}");
+            assert_eq!(get(LOCAL, &url, "").await?.0, 200, "{case}");
+            s.commands.send(SessionCommand::Stop).await.map_err(err)?;
+            let stop = expect(&mut peer, "STOP").await?;
+            assert_eq!(stop.payload["mediaSessionId"], 1, "{case}");
+            peer.reply(&stop, media_status(1, "IDLE", Some("CANCELLED")))
+                .await?;
+            peer.expect_app_stop().await?;
+        }
+        Ok(())
+    }
+
+    /// REQ-CST-003: a stop on the device ends an image cast, also when the device answered the LOAD with IDLE.
+    #[tokio::test]
+    async fn stop_on_the_device_ends_an_image_cast() -> io::Result<()> {
+        let variants = [
+            vec![media_status(1, "IDLE", Some("CANCELLED"))],
+            vec![serde_json::json!({"type": "MEDIA_STATUS", "status": []})],
+            vec![
+                media_status(1, "PLAYING", None),
+                media_status(1, "IDLE", None),
+            ],
+        ];
+        for msgs in variants {
+            let dir = tempfile::tempdir()?;
+            let fake = FakeCast::start().await?;
+            let files = vec![image_file(dir.path(), "land.jpg")?];
+            let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+                c.image_advance = ImageAdvance::Manual;
+            });
+            let mut peer = accept(&fake).await?;
+            let (m, _, _, _) = load(&mut peer).await?;
+            peer.reply(&m, media_status(1, "IDLE", None)).await?;
+            until(&mut s, "Playing", |s| s.state == State::Playing).await?;
+            for v in &msgs {
+                peer.send(NS_MEDIA, TRANSPORT_ID, "*", v.clone()).await?;
+            }
+            let what = format!("the end after {msgs:?}");
+            let st = until(&mut s, &what, |s| s.state.is_terminal()).await?;
+            assert_eq!(st.state, State::Stopped);
+        }
         Ok(())
     }
 
@@ -4047,6 +4654,14 @@ pub(crate) mod it {
 
     /// A session of `names` on a fake FCast v3 receiver, and the receiver's connection.
     async fn fcast_session(dir: &Path, names: &[&str]) -> io::Result<(Session, FcastPeer)> {
+        fcast_files(media(dir, names)?, |_| {}).await
+    }
+
+    /// The same with `files` and a change of the settings.
+    async fn fcast_files(
+        files: Vec<PathBuf>,
+        f: impl FnOnce(&mut SessionConfig),
+    ) -> io::Result<(Session, FcastPeer)> {
         let l = tokio::net::TcpListener::bind((LOCAL, 0)).await?;
         let target = Target {
             name: "fake".into(),
@@ -4056,7 +4671,8 @@ pub(crate) mod it {
         };
         let mut cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
         cfg.retry_delay = Duration::from_millis(100);
-        let s = spawn(target, items(media(dir, names)?), Http::new(0), cfg);
+        f(&mut cfg);
+        let s = spawn(target, items(files), Http::new(0), cfg);
         let (c, _) = tokio::time::timeout(WAIT, l.accept())
             .await
             .map_err(|_| err("no connect"))??;
@@ -4780,6 +5396,8 @@ pub(crate) mod it {
     /// - `bomb.tiff`: 138 bytes, a TIFF header that says 16000 × 16000.
     /// - `grid.heic`: [`grid_heic`] with 4 tiles of `tile5008.hevc` (one 5008 × 5008 gray HEVC picture, 8 kB, from
     ///   ffmpeg and libx265).
+    /// - `large.png`, `large.webp`: 2400 × 1600, the left half red. The right half is transparent with a hidden green.
+    ///   Both have EXIF data with the text "exif-marker" and a GPS position.
     pub(crate) fn image_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
         let bytes: Vec<u8> = match name {
             "land.jpg" => include_bytes!("../testdata/land.jpg").to_vec(),
@@ -4789,11 +5407,29 @@ pub(crate) mod it {
             "portrait.heic" => include_bytes!("../testdata/portrait.heic").to_vec(),
             "bomb.tiff" => include_bytes!("../testdata/bomb.tiff").to_vec(),
             "grid.heic" => grid_heic(include_bytes!("../testdata/tile5008.hevc"), 4),
+            "large.png" => include_bytes!("../testdata/large.png").to_vec(),
+            "large.webp" => include_bytes!("../testdata/large.webp").to_vec(),
             _ => return Err(err(format!("no test image {name}"))),
         };
         let p = dir.canonicalize()?.join(name);
         std::fs::write(&p, bytes)?;
         Ok(p)
+    }
+
+    /// Fails for a JPEG with EXIF data, or one that is not 4:2:0 with the usual sampling factors of the planes: 2x2, 1x1,
+    /// 1x1 (SOF0).
+    fn check_jpeg(jpeg: &[u8]) -> io::Result<()> {
+        let has = |t: &[u8]| jpeg.windows(t.len()).any(|w| w == t);
+        if has(b"Exif\0\0") || has(b"exif-marker") {
+            return Err(err("EXIF data"));
+        }
+        let sof = jpeg.windows(2).position(|w| w == [0xff, 0xc0]);
+        let sof = sof.ok_or_else(|| err("no SOF0"))?;
+        let factors = [11, 14, 17].map(|i| jpeg.get(sof + i).copied().unwrap_or(0));
+        if factors == [0x22, 0x11, 0x11] {
+            return Ok(());
+        }
+        Err(err(format!("sampling factors {factors:x?}")))
     }
 
     /// Width, height and 8-bit gray pixels of a JPEG, decoded by ffmpeg.
@@ -4965,7 +5601,7 @@ pub(crate) mod it {
         let cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
         let fetch = async |name: &str| -> io::Result<(&'static str, Vec<u8>)> {
             let path = image_file(dir.path(), name)?;
-            let p = sources::prepare(&path, &lease, &cfg, 0.0)
+            let p = sources::prepare(&path, &lease, &cfg, 0.0, None)
                 .await
                 .map_err(err)?;
             assert!(p.image && p.hls.is_none(), "{name}");
@@ -4987,6 +5623,7 @@ pub(crate) mod it {
         for name in ["land.tiff", "land.avif"] {
             let (mime, body) = fetch(name).await?;
             assert_eq!(mime, "image/jpeg");
+            check_jpeg(&body)?;
             let (w, h, px) = gray(&body)?;
             assert_eq!((w, h), (300, 200), "{name}");
             assert!(white(&px, w, 5, 5) && !white(&px, w, 295, 5), "{name}");
@@ -4994,19 +5631,21 @@ pub(crate) mod it {
 
         let (_, body) = fetch("rot6.jpg").await?;
         assert_ne!(body, include_bytes!("../testdata/rot6.jpg"), "converted");
+        check_jpeg(&body)?;
         let (w, h, px) = gray(&body)?;
         assert_eq!((w, h), (200, 300));
         assert!(white(&px, w, 195, 5) && !white(&px, w, 5, 5), "upright");
 
         // The acceptance: a portrait HEIC shows upright. 1000 × 1500 fits 1920 × 1080 as 720 × 1080.
         let (_, body) = fetch("portrait.heic").await?;
+        check_jpeg(&body)?;
         let (w, h, px) = gray(&body)?;
         assert_eq!((w, h), (720, 1080));
         assert!(white(&px, w, 700, 20) && !white(&px, w, 20, 20), "upright");
 
         // 4 tiles of 25.08 MP that declare 64 × 64. Each decoder may take only MAX_PIXELS / 4.
         let path = image_file(dir.path(), "grid.heic")?;
-        let r = sources::prepare(&path, &lease, &cfg, 0.0).await;
+        let r = sources::prepare(&path, &lease, &cfg, 0.0, None).await;
         assert!(r.is_err(), "a grid over 100 MP in all");
         // A sparse 2 GiB file is refused before the probe.
         let big = dir.path().canonicalize()?.join("big.jpg");
@@ -5015,7 +5654,7 @@ pub(crate) mod it {
             .write(true)
             .open(&big)?
             .set_len(2 << 30)?;
-        let e = sources::prepare(&big, &lease, &cfg, 0.0)
+        let e = sources::prepare(&big, &lease, &cfg, 0.0, None)
             .await
             .err()
             .map(|e| e.to_string())
@@ -5023,12 +5662,250 @@ pub(crate) mod it {
         assert!(e.contains("larger than 1 GiB"), "{e}");
 
         let path = image_file(dir.path(), "bomb.tiff")?;
-        let e = sources::prepare(&path, &lease, &cfg, 0.0)
+        let e = sources::prepare(&path, &lease, &cfg, 0.0, None)
             .await
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(e.contains("larger than 100 megapixels"), "{e}");
+        Ok(())
+    }
+
+    /// REQ-MED-030: a JPEG, PNG or WebP that is larger than the screen box becomes a smaller JPEG, and a transparent area
+    /// is black in it. The JPEG is 4:2:0, because not each receiver shows the 4:4:4 of ffmpeg, and it has no EXIF data. A
+    /// large GIF goes as it is. One dimension over the box is enough.
+    #[tokio::test]
+    async fn it_med_030_large_images_fit_the_screen() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let http = Http::new(0);
+        let lease = http.open(LOCAL).await?;
+        let cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
+        let make = |name: &str, source: &str| -> io::Result<PathBuf> {
+            let p = root.join(name);
+            let st = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", source, "-frames:v", "1"])
+                .arg(&p)
+                .status()?;
+            assert!(st.success(), "ffmpeg makes {name}");
+            Ok(p)
+        };
+        let fetch = async |path: &Path| -> io::Result<(&'static str, Vec<u8>)> {
+            let p = sources::prepare(path, &lease, &cfg, 0.0, None)
+                .await
+                .map_err(err)?;
+            Ok((p.mime, get(LOCAL, &p.item.url, "").await?.2))
+        };
+        for (name, size, want) in [
+            ("land.jpg", "6000x4000", (1620, 1080)),
+            ("portrait.jpg", "1000x1600", (675, 1080)),
+            ("photo.png", "2400x1200", (1920, 960)),
+        ] {
+            let path = make(name, &format!("testsrc2=s={size}"))?;
+            let (mime, body) = fetch(&path).await?;
+            assert_eq!(mime, "image/jpeg", "{name}");
+            check_jpeg(&body)?;
+            let (w, h, _) = gray(&body)?;
+            assert_eq!((w, h), want, "{name}");
+        }
+        for name in ["large.png", "large.webp"] {
+            let path = image_file(&root, name)?;
+            let marker = b"exif-marker";
+            let source = std::fs::read(&path)?;
+            assert!(source.windows(marker.len()).any(|w| w == marker), "{name}");
+            let (mime, body) = fetch(&path).await?;
+            assert_eq!(mime, "image/jpeg", "{name}");
+            check_jpeg(&body)?;
+            let (w, h, px) = gray(&body)?;
+            assert_eq!((w, h), (1620, 1080), "{name}");
+            // In gray, red is near 76 and the hidden green near 150.
+            let (red, clear) = (px[540 * w + 400], px[540 * w + 1200]);
+            assert!((60..95).contains(&red), "{name}: red {red}");
+            assert!(clear < 8, "{name}: the transparent area is {clear}");
+        }
+        for (name, size) in [("large.gif", "2400x1600"), ("fits.png", "1920x1080")] {
+            let path = make(name, &format!("testsrc2=s={size}"))?;
+            let (_, body) = fetch(&path).await?;
+            assert!(body == std::fs::read(&path)?, "{name} as it is");
+        }
+        Ok(())
+    }
+
+    /// REQ-CST-022: the image time starts when the device has read the picture, not at the answer to the LOAD. The
+    /// device here reads the picture 1.5 s after its answer.
+    #[tokio::test]
+    async fn it_cst_022_time_starts_when_the_device_has_the_picture() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut files = vec![image_file(dir.path(), "land.jpg")?];
+        files.extend(media(dir.path(), &["a.mp4"])?);
+        let _s = start_with(fake.addr()?, files, Http::new(0), |c| {
+            c.image_advance = ImageAdvance::AfterSeconds(2);
+        });
+        let mut peer = accept(&fake).await?;
+        let (m, _, url, _) = load(&mut peer).await?;
+        peer.reply(&m, media_status(1, "PLAYING", None)).await?;
+        sleep(Duration::from_millis(1500)).await;
+        let read = Instant::now();
+        assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+        let (_, title, _, _) = load(&mut peer).await?;
+        let after = read.elapsed();
+        assert_eq!(title, "a.mp4");
+        assert!(after >= Duration::from_secs(2), "{after:?}");
+        Ok(())
+    }
+
+    /// REQ-CST-022: while an image shows, the session converts the next one. The LOAD after Next needs no ffmpeg: the
+    /// test breaks ffmpeg before it. A picture that a replaced queue does not hold is dropped.
+    #[tokio::test]
+    async fn it_cst_022_next_image_is_ready_before_its_turn() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let wrapper = dir.path().join("held-ffmpeg");
+        let write = |script: &str| -> io::Result<()> {
+            let test = "[ \"$1\" = starts ] && exit";
+            std::fs::write(&wrapper, format!("#!/bin/sh\n{test}\n{script}\n"))?;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+            // Another test thread can fork while `write` holds the file open: the child inherits that fd until its
+            // exec, and an exec of the script gets ETXTBSY. Try for that short time, before the session starts it.
+            let mut tries = 0;
+            loop {
+                match std::process::Command::new(&wrapper).arg("starts").status() {
+                    Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    r => break r.map(|_| ()),
+                }
+            }
+        };
+        // ffmpeg waits for a last line `#go` in the script, so the test sees that it runs. The sandbox shows the script
+        // no other file of the test.
+        write("until tail -n 1 \"$0\" | grep -q '^#go'; do sleep 0.02; done\nffmpeg \"$@\"; exit")?;
+        let runs = async |want: bool| {
+            let name = wrapper.as_os_str().as_encoded_bytes();
+            let wait = async {
+                loop {
+                    let found = std::fs::read_dir("/proc")?.flatten().any(|e| {
+                        std::fs::read(e.path().join("cmdline"))
+                            .is_ok_and(|c| c.windows(name.len()).any(|w| w == name))
+                    });
+                    if found == want {
+                        return Ok(());
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(WAIT, wait)
+                .await
+                .map_err(|_| err(format!("ffmpeg runs: not {want}")))?
+        };
+        let fake = FakeCast::start().await?;
+        let files = vec![
+            image_file(dir.path(), "land.jpg")?,
+            image_file(dir.path(), "rot6.jpg")?,
+            image_file(dir.path(), "land.tiff")?,
+        ];
+        let s = start_with(fake.addr()?, files, Http::new(0), |c| {
+            c.image_advance = ImageAdvance::Manual;
+            c.tools.ffmpeg = wrapper.clone();
+        });
+        let mut peer = accept(&fake).await?;
+        let (m, _, _, _) = load(&mut peer).await?;
+        peer.reply(&m, media_status(1, "PLAYING", None)).await?;
+        runs(true).await?;
+        let mut script = std::fs::File::options().append(true).open(&wrapper)?;
+        std::io::Write::write_all(&mut script, b"#go\n")?;
+        drop(script);
+        runs(false).await?;
+        write("exit 1")?;
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        let (m, title, url, _) = load(&mut peer).await?;
+        assert_eq!(title, "rot6.jpg");
+        let (w, h, _) = gray(&get(LOCAL, &url, "").await?.2)?;
+        assert_eq!((w, h), (200, 300));
+        // The work on land.tiff waits, and the replaced queue ends it.
+        write("while :; do sleep 0.02; done")?;
+        peer.reply(&m, media_status(2, "PLAYING", None)).await?;
+        runs(true).await?;
+        write("ffmpeg \"$@\"")?;
+        let files = items(vec![image_file(dir.path(), "land.avif")?]);
+        s.commands
+            .send(SessionCommand::Cast {
+                files,
+                mode: CastMode::Replace,
+                ack: None,
+            })
+            .await
+            .map_err(err)?;
+        let (_, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "land.avif");
+        runs(false).await
+    }
+
+    /// REQ-CST-022: the work for an item that is no longer the next one ends, and the new next item gets it.
+    #[tokio::test]
+    async fn it_cst_022_changed_next_image_is_prepared() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = |names: &[&str]| -> io::Result<Vec<QueueItem>> {
+            let f: io::Result<_> = names.iter().map(|n| image_file(dir.path(), n)).collect();
+            Ok(items(f?))
+        };
+        let target = Target {
+            name: "fake".into(),
+            protocol: Protocol::Cast,
+            addr: (LOCAL, 9).into(),
+            txt: HashMap::new(),
+        };
+        let cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
+        let first = files(&["land.jpg", "rot6.jpg"])?;
+        let (mut a, _s) = actor::<CastBackend>(target, first, Http::new(0), cfg);
+        (a.image, a.state) = (true, State::Playing);
+        let ahead = |a: &Actor<CastBackend>| {
+            let p = a.ahead.as_ref().and_then(|(p, _)| p.file_name());
+            p.map(|n| n.to_string_lossy().into_owned())
+        };
+        a.prepare_next();
+        assert_eq!(ahead(&a).as_deref(), Some("rot6.jpg"));
+        a.queue.replace(files(&["land.jpg", "land.tiff"])?);
+        a.prepare_next();
+        assert_eq!(ahead(&a).as_deref(), Some("land.tiff"));
+        let (_, task) = a.ahead.as_mut().ok_or_else(|| err("no work"))?;
+        let ready = task.join_next().await.and_then(Result::ok).flatten();
+        assert!(ready.is_some(), "the new picture is ready");
+        a.queue.replace(files(&["land.jpg"])?);
+        a.prepare_next();
+        assert_eq!(ahead(&a), None);
+        Ok(())
+    }
+
+    /// A picture that the FCast receiver cannot show is in the log with the reason, and the next picture loads. The
+    /// log has no file name.
+    #[tokio::test]
+    async fn it_cst_022_failed_picture_is_logged() -> io::Result<()> {
+        let logs = logs();
+        let dir = tempfile::tempdir()?;
+        let files = vec![
+            image_file(dir.path(), "land.jpg")?,
+            image_file(dir.path(), "rot6.jpg")?,
+        ];
+        let (mut s, mut peer) = fcast_files(files, |c| {
+            c.image_advance = ImageAdvance::Manual;
+        })
+        .await?;
+        peer.play().await?;
+        until(&mut s, "Playing", |s| s.state == State::Playing).await?;
+        let error = serde_json::json!({ "message": "Broken picture 4711 in /home/u/x" });
+        peer.send(9, error).await?;
+        peer.play().await?;
+        let l = logs.0.lock().map(|l| l.join("\n")).unwrap_or_default();
+        let line = l.lines().find(|t| t.contains("Broken picture 4711"));
+        let line = line.ok_or_else(|| err("not in the log"))?;
+        assert!(line.contains("could not show the picture"), "{line}");
+        assert!(
+            !line.contains("land.jpg") && !line.contains("/home"),
+            "{line}"
+        );
         Ok(())
     }
 
@@ -5101,9 +5978,11 @@ pub(crate) mod it {
         Ok(())
     }
 
-    /// After the time of the last image, the device stops (STOP) and the session ends.
+    /// After the time of the last image, the device stops (STOP) and the session ends. A device that never reads the
+    /// picture does not hold the queue, and the log says it.
     #[tokio::test]
     async fn it_cst_022_last_image_stops_the_device() -> io::Result<()> {
+        let logs = logs();
         let dir = tempfile::tempdir()?;
         let fake = FakeCast::start().await?;
         let files = vec![image_file(dir.path(), "land.jpg")?];
@@ -5120,6 +5999,337 @@ pub(crate) mod it {
         peer.expect_app_stop().await?;
         let st = until(&mut s, "Stopped", |s| s.state.is_terminal()).await?;
         assert_eq!((st.state, st.error), (State::Stopped, None));
+        let l = logs.own();
+        assert!(l.contains("the device did not read the picture"), "{l}");
+        Ok(())
+    }
+
+    /// A slideshow of `names` with 8 s for each picture, then a.mp4. The video is small, so that the test is fast.
+    fn show(addr: SocketAddr, dir: &Path, names: &[&str]) -> io::Result<Session> {
+        let mut files = names
+            .iter()
+            .map(|n| image_file(dir, n))
+            .collect::<io::Result<Vec<_>>>()?;
+        files.extend(media(dir, &["a.mp4"])?);
+        Ok(start_with(addr, files, Http::new(0), |c| {
+            c.limit.max_height = Some(180);
+            c.tools = Tools::new(Gpu::CpuOnly);
+        }))
+    }
+
+    async fn at(peer: &mut Peer, id: i64, position: f64) -> io::Result<()> {
+        let v = media_status_at(id, "PLAYING", position, 1.0);
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", v).await
+    }
+
+    async fn item(s: &mut Session, i: usize) -> io::Result<SessionState> {
+        let what = format!("item {i}");
+        until(s, &what, |s| {
+            s.state == State::Playing && s.current == Some(i)
+        })
+        .await
+    }
+
+    /// REQ-CST-023 (IT-CST-023): with N = 8 and 3 images, the device gets one LOAD of one stream of 24 s. The item
+    /// follows the position, also when the device sends no status. The item after the stream loads at its end.
+    #[tokio::test]
+    async fn it_cst_023_one_load() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let names = ["land.jpg", "large.png", "rot6.jpg"];
+        let mut s = show(fake.addr()?, dir.path(), &names)?;
+        let mut peer = accept(&fake).await?;
+        let (m, title, url, start) = load(&mut peer).await?;
+        let kind = &m.payload["media"]["contentType"];
+        assert_eq!(kind, "application/vnd.apple.mpegurl");
+        assert_eq!((title.as_str(), start), ("", 0.0));
+        let (code, _, list) = get(LOCAL, &url, "").await?;
+        let list = String::from_utf8_lossy(&list).into_owned();
+        assert_eq!(code, 200);
+        assert!(list.contains("\ns5.ts\n#EXT-X-ENDLIST"), "{list}");
+        for k in [0, 5] {
+            let seg = url.replace("index.m3u8", &format!("s{k}.ts"));
+            assert_eq!(get(LOCAL, &seg, "").await?.0, 200, "s{k}.ts");
+        }
+        peer.reply(&m, media_status_at(1, "PLAYING", 0.0, 1.0))
+            .await?;
+        item(&mut s, 0).await?;
+        at(&mut peer, 1, 6.9).await?;
+        assert_eq!(s.state.borrow().current, Some(0));
+        // No status at 8 s: the session counts.
+        let st = item(&mut s, 1).await?;
+        assert_eq!((st.position, st.duration, st.transcode), (0.0, None, false));
+        at(&mut peer, 1, 16.0).await?;
+        item(&mut s, 2).await?;
+        push(&mut peer, 1, "IDLE", Some("FINISHED")).await?;
+        let (_, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "a.mp4");
+        assert_eq!(s.state.borrow().error, None);
+        Ok(())
+    }
+
+    /// REQ-CST-023: Next and Previous seek in the stream, also in a pause. A late status of the old position does not
+    /// change the item. At an end of the stream, the adjacent item loads.
+    #[tokio::test]
+    async fn it_cst_023_next_and_previous() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut s = show(fake.addr()?, dir.path(), &["land.jpg", "rot6.jpg"])?;
+        let mut peer = accept(&fake).await?;
+        let (m, _, _, _) = load(&mut peer).await?;
+        at(&mut peer, 1, 1.0).await?;
+        peer.reply(&m, media_status_at(1, "PLAYING", 1.0, 1.0))
+            .await?;
+        item(&mut s, 0).await?;
+        let c = s.commands.clone();
+        // A seek of the user does nothing.
+        c.send(SessionCommand::Seek(9.0)).await.map_err(err)?;
+        c.send(SessionCommand::Next).await.map_err(err)?;
+        let m = expect(&mut peer, "SEEK").await?;
+        assert_eq!(m.payload["currentTime"], 8.0);
+        peer.reply(&m, media_status_at(1, "BUFFERING", 1.5, 1.0))
+            .await?;
+        let st = until(&mut s, "Buffering", |s| s.state == State::Buffering).await?;
+        assert_eq!(st.current, Some(1), "after a late status");
+        // The device gives a little less than the position of the seek.
+        at(&mut peer, 1, 7.99).await?;
+        let st = until(&mut s, "Playing", |s| s.state == State::Playing).await?;
+        assert_eq!(st.current, Some(1), "after the seek");
+        at(&mut peer, 1, 8.0).await?;
+        item(&mut s, 1).await?;
+        c.send(SessionCommand::Pause).await.map_err(err)?;
+        let m = expect(&mut peer, "PAUSE").await?;
+        peer.reply(&m, media_status_at(1, "PAUSED", 9.0, 1.0))
+            .await?;
+        until(&mut s, "Paused", |s| {
+            matches!(s.state, State::Paused { .. })
+        })
+        .await?;
+        c.send(SessionCommand::Previous).await.map_err(err)?;
+        let m = expect(&mut peer, "SEEK").await?;
+        assert_eq!(m.payload["currentTime"], 0.0);
+        peer.reply(&m, media_status_at(1, "PLAYING", 0.0, 1.0))
+            .await?;
+        item(&mut s, 0).await?;
+        c.send(SessionCommand::Next).await.map_err(err)?;
+        let m = expect(&mut peer, "SEEK").await?;
+        peer.reply(&m, media_status_at(1, "PLAYING", 8.0, 1.0))
+            .await?;
+        item(&mut s, 1).await?;
+        c.send(SessionCommand::Next).await.map_err(err)?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "a.mp4");
+        peer.reply(&m, media_status_at(2, "PLAYING", 0.0, 1.0))
+            .await?;
+        item(&mut s, 2).await?;
+        // One picture before the video is no slideshow.
+        c.send(SessionCommand::Previous).await.map_err(err)?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "rot6.jpg");
+        assert_eq!(m.payload["media"]["contentType"], "image/jpeg");
+        Ok(())
+    }
+
+    /// REQ-CST-023: a damaged picture and a deleted one are in the stream. Each one is an item error, and the stream goes
+    /// on.
+    #[tokio::test]
+    async fn it_cst_023_failed_picture_shows_the_error() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let bad = dir.path().canonicalize()?.join("bad.jpg");
+        std::fs::write(&bad, b"\xff\xd8\xff\xe0 not a picture")?;
+        let files = vec![
+            image_file(dir.path(), "land.jpg")?,
+            bad,
+            image_file(dir.path(), "rot6.jpg")?,
+            dir.path().canonicalize()?.join("gone.png"),
+        ];
+        let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+            c.limit.max_height = Some(180);
+            c.tools = Tools::new(Gpu::CpuOnly);
+        });
+        let mut peer = accept(&fake).await?;
+        let (m, _, url, _) = load(&mut peer).await?;
+        let list = get(LOCAL, &url, "").await?.2;
+        assert!(String::from_utf8_lossy(&list).contains("\ns7.ts\n#EXT-X-ENDLIST"));
+        peer.reply(&m, media_status_at(1, "PLAYING", 0.0, 1.0))
+            .await?;
+        for i in [1, 3] {
+            let e = next_error(&mut s).await?;
+            assert_eq!((e.kind, e.item), (SessionError::ItemFailed, Some(i)));
+            assert!(!e.reason.is_empty());
+        }
+        item(&mut s, 0).await?;
+        // Buffering at the failed picture: the one before it stays the current item.
+        let held = media_status_at(1, "BUFFERING", 9.0, 1.0);
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", held).await?;
+        let st = until(&mut s, "Buffering", |s| s.state == State::Buffering).await?;
+        assert_eq!(st.current, Some(0));
+        at(&mut peer, 1, 9.0).await?;
+        item(&mut s, 0).await?;
+        // Next and Previous skip it.
+        for (c, position, i) in [
+            (SessionCommand::Next, 16.0, 2),
+            (SessionCommand::Previous, 0.0, 0),
+        ] {
+            s.commands.send(c).await.map_err(err)?;
+            let m = expect(&mut peer, "SEEK").await?;
+            assert_eq!(m.payload["currentTime"], position);
+            peer.reply(&m, media_status_at(1, "PLAYING", position, 1.0))
+                .await?;
+            item(&mut s, i).await?;
+        }
+        // The last picture failed too.
+        let held = media_status_at(1, "BUFFERING", 25.0, 1.0);
+        peer.send(NS_MEDIA, TRANSPORT_ID, "*", held).await?;
+        let st = until(&mut s, "Buffering", |s| s.state == State::Buffering).await?;
+        assert_eq!(st.current, Some(2));
+        // After the last readable picture, Next does nothing without an item after the stream.
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        let more = SessionCommand::Cast {
+            files: items(media(dir.path(), &["a.mp4"])?),
+            mode: CastMode::Append,
+            ack: None,
+        };
+        s.commands.send(more).await.map_err(err)?;
+        let st = until(&mut s, "5 items", |s| s.queue.len() == 5).await?;
+        assert_eq!(st.current, Some(2));
+        // With one, Next goes to it, not to the failed picture.
+        s.commands.send(SessionCommand::Next).await.map_err(err)?;
+        let (m, title, _, _) = load(&mut peer).await?;
+        assert_eq!(title, "a.mp4");
+        peer.reply(&m, media_status_at(2, "PLAYING", 0.0, 1.0))
+            .await?;
+        item(&mut s, 4).await?;
+        let more = s.errors.try_recv();
+        assert!(more.is_err(), "a third error: {more:?}");
+        Ok(())
+    }
+
+    /// REQ-CST-023: the error of a picture comes after its place. The current item goes back to the picture on the screen.
+    #[tokio::test]
+    async fn it_cst_023_late_error_corrects_the_item() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = media(dir.path(), &["a.mp4", "b.mp4", "c.mp4"])?;
+        let target = Target {
+            name: "fake".into(),
+            protocol: Protocol::Cast,
+            addr: (LOCAL, 9).into(),
+            txt: HashMap::new(),
+        };
+        let cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
+        let (mut a, s) = actor::<CastBackend>(target, items(files), Http::new(0), cfg);
+        a.show = Some(Slides {
+            first: 0,
+            count: 3,
+            period: 8,
+            failed: None,
+            bad: BTreeSet::new(),
+            target: None,
+        });
+        a.position = 9.0;
+        a.queue.set_current(1);
+        a.on_failed_picture(2, "later".into());
+        assert_eq!(s.state.borrow().current, Some(1));
+        a.on_failed_picture(1, "late".into());
+        assert_eq!(s.state.borrow().current, Some(0));
+        // The end of the stream: the next item is the one after the last picture.
+        a.state = State::Playing;
+        a.on_backend(Some(BackendEvent::Ended(IdleReason::Finished)));
+        assert_eq!(a.queue.current_index(), Some(2));
+        Ok(())
+    }
+
+    /// REQ-CST-023: a slideshow that fails before it shows. Its pictures go one by one: when ffmpeg cannot make the stream,
+    /// and when the device refuses it.
+    #[tokio::test]
+    async fn it_cst_023_failed_stream_is_not_tried_again() -> io::Result<()> {
+        for refused in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let fake = FakeCast::start().await?;
+            let names = ["land.jpg", "rot6.jpg", "land.jpg"];
+            let files = names.map(|n| image_file(dir.path(), n));
+            let files = files.into_iter().collect::<io::Result<Vec<_>>>()?;
+            let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+                c.image_advance = ImageAdvance::AfterSeconds(1);
+                c.limit.max_height = Some(180);
+                c.tools = Tools::new(Gpu::CpuOnly);
+                if !refused {
+                    c.tools.ffmpeg =
+                        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/no-show.sh");
+                }
+            });
+            let mut peer = accept(&fake).await?;
+            let mut first = 0;
+            if refused {
+                let (m, _, url, _) = load(&mut peer).await?;
+                assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+                let kind = &m.payload["media"]["contentType"];
+                assert_eq!(kind, "application/vnd.apple.mpegurl");
+                let no =
+                    serde_json::json!({"type": "LOAD_FAILED", "reason": "MEDIA_SRC_NOT_SUPPORTED"});
+                peer.reply(&m, no).await?;
+                let e = next_error(&mut s).await?;
+                assert_eq!((e.kind, e.item), (SessionError::ItemFailed, Some(0)));
+                first = 1;
+            }
+            for (i, name) in names.iter().enumerate().skip(first) {
+                let (m, title, url, _) = load(&mut peer).await?;
+                assert_eq!(title, *name, "refused {refused}");
+                assert_eq!(m.payload["media"]["contentType"], "image/jpeg");
+                assert_eq!(get(LOCAL, &url, "").await?.0, 200);
+                let id = i64::try_from(i + 2).map_err(err)?;
+                peer.reply(&m, media_status(id, "PLAYING", None)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// REQ-CST-006, REQ-CST-023: after a lost connection, the same stream loads again at its position.
+    #[tokio::test]
+    async fn it_cst_023_reconnect() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let names = ["land.jpg", "large.png", "rot6.jpg"];
+        let mut s = show(fake.addr()?, dir.path(), &names)?;
+        let mut peer = accept(&fake).await?;
+        let (m, _, _, _) = load(&mut peer).await?;
+        peer.reply(&m, media_status_at(1, "PLAYING", 17.0, 1.0))
+            .await?;
+        item(&mut s, 2).await?;
+        drop(peer);
+        let mut peer = accept(&fake).await?;
+        let (m, _, url, start) = load(&mut peer).await?;
+        assert!((17.0..24.0).contains(&start), "{start}");
+        let list = get(LOCAL, &url, "").await?.2;
+        assert!(String::from_utf8_lossy(&list).contains("\ns5.ts\n#EXT-X-ENDLIST"));
+        peer.reply(&m, media_status_at(2, "PLAYING", start, 1.0))
+            .await?;
+        item(&mut s, 2).await?;
+        Ok(())
+    }
+
+    /// REQ-MED-014, REQ-CST-023: without ffmpeg, a picture that the device can show goes alone, as it is. The same for
+    /// an image time of 0 s, which a settings file can have.
+    #[tokio::test]
+    async fn it_cst_023_no_stream_without_ffmpeg() -> io::Result<()> {
+        for (ffmpeg, period) in [("/nonexistent/ffmpeg", 8), ("ffmpeg", 0)] {
+            let dir = tempfile::tempdir()?;
+            let fake = FakeCast::start().await?;
+            let files = vec![
+                image_file(dir.path(), "land.jpg")?,
+                image_file(dir.path(), "rot6.jpg")?,
+            ];
+            let _s = start_with(fake.addr()?, files, Http::new(0), |c| {
+                c.image_advance = ImageAdvance::AfterSeconds(period);
+                c.tools = Tools::new(Gpu::CpuOnly);
+                c.tools.ffmpeg = ffmpeg.into();
+            });
+            let mut peer = accept(&fake).await?;
+            let (m, title, _, _) = load(&mut peer).await?;
+            assert_eq!(title, "land.jpg");
+            assert_eq!(m.payload["media"]["contentType"], "image/jpeg");
+        }
         Ok(())
     }
 
@@ -5158,7 +6368,7 @@ pub(crate) mod it {
         std::fs::write(&path, mkv)?;
         let lease = Http::new(0).open(LOCAL).await?;
         let cfg = SessionConfig::new(DeviceModel::ChromecastGen3.capabilities());
-        let e = sources::prepare(&path, &lease, &cfg, 0.0)
+        let e = sources::prepare(&path, &lease, &cfg, 0.0, None)
             .await
             .err()
             .map(|e| e.to_string())
@@ -5208,12 +6418,11 @@ pub(crate) mod it {
         Ok(())
     }
 
-    /// IT-CST-022 and IT-MED-030 on FCast Receiver Desktop: a JPEG as it is and a converted HEIC show for 3 s each,
-    /// then the clip plays. Start the receiver first (for example on Xvfb), then run
-    /// `SJURYGG_IT_FCAST_FP=<fp> cargo test -p sjuryggd --features it -- --ignored it_cst_022_fcast`.
+    /// IT-CST-023 on FCast Receiver Desktop: a slideshow of a JPEG and a HEIC with 3 s for each, then the clip plays. Start the receiver first (for example on Xvfb), then run
+    /// `SJURYGG_IT_FCAST_FP=<fp> cargo test -p sjuryggd --features it -- --ignored it_cst_023_fcast`.
     #[tokio::test]
     #[ignore = "needs FCast Receiver Desktop on 127.0.0.1:46899"]
-    async fn it_cst_022_fcast_receiver_shows_images() -> io::Result<()> {
+    async fn it_cst_023_fcast_receiver_shows_images() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let target = Target {
             name: "receiver".into(),

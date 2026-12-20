@@ -22,7 +22,8 @@ serves the files and the receiver plays them.
   that you add by hand.
 - Direct play when the receiver can play the file. Else sjurygg converts the file to HLS with `ffmpeg` (VAAPI or
   `libx264`), in a `bwrap` sandbox.
-- Images (JPEG, PNG, GIF, WebP, TIFF, HEIF, AVIF) that advance after some seconds.
+- Images (JPEG, PNG, GIF, WebP, TIFF, HEIF, AVIF) that advance after some seconds, with a transition: fade, fade through
+  black, slide or wipe.
 - Text subtitles (embedded and side-car files), and burn-in of picture subtitles.
 - MPRIS media controls, so the media keys and the desktop control playback. The computer does not suspend while a
   file plays.

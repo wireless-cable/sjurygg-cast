@@ -118,6 +118,7 @@ busctl --address="$DBUS_SESSION_BUS_ADDRESS" call io.github.wireless_cable.Sjury
 | `SJURYGG_NO_DISCOVERY=1` | `sjuryggd` | Starts no mDNS browser. Only manual devices are available. |
 | `SJURYGG_CAST_TRACE=1` | `sjuryggd` | Logs each `MEDIA_STATUS`, `RECEIVER_STATUS` and `CLOSE` of a Google Cast receiver at INFO |
 | `SJURYGG_DEBUG_PLAYLIST=1` | `sjuryggd` | Logs each request of the receiver, and the first HLS playlist of each conversion |
+| `SJURYGG_SLIDESHOW_AUDIO=1` | `sjuryggd` | Adds a silent AAC track to each slideshow, for a receiver that does not play a video without audio |
 | `SJURYGG_BUILD_COMMIT` | the build of `sjurygg-dbus` | The commit that `--version` shows: 7 hex digits (lower case), optionally with `-dirty`. The build ignores other values. Without a valid value, the build reads the commit with git, or shows `unknown`. `packaging/ci/packages.sh` sets it from the checkout. |
 | `SJURYGG_LOCALEDIR` | the build of `sjurygg-dbus` | The folder of the `.mo` files when no folder next to the program has them (for distribution builds) |
 | `SJURYGG_IT_FCAST_FP` | ignored `it` tests | The key fingerprint of the FCast desktop receiver for the tests against it |

@@ -740,6 +740,40 @@ pub(crate) mod it {
         Ok(())
     }
 
+    /// REQ-ARC-007, B5: a descriptor that the daemon receives over D-Bus does not reach a tool in the sandbox. The
+    /// descriptor of logind is a copy with close-on-exec. The message has the received one, which zbus before 6.7
+    /// leaves open for each child process until the message is dropped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_arc_007_received_descriptors_stay_out_of_the_sandbox() -> R {
+        use crate::planner::{Job, command};
+        let (bus, _dir) = bare_bus()?;
+        let (_logind, _log, _keep) = fake_logind(&bus.address, false).await?;
+        let bus = Bus::Address(bus.address.clone());
+        let held = by_logind(&bus).await?;
+        let message = bus
+            .connect()
+            .await?
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "Inhibit",
+                &("sleep", "sjurygg", REASON, "block"),
+            )
+            .await?;
+        assert_eq!(message.data().fds().len(), 1, "the control");
+        // `; true`: sh stays the parent, so `$$` is sh, not `ls` with its own folder descriptor.
+        let out = command(std::path::Path::new("sh"), Job::Probe)?
+            .args(["-c", "ls /proc/$$/fd; true"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await?;
+        drop((held, message));
+        let fds = String::from_utf8(out.stdout)?;
+        assert_eq!(fds.split_whitespace().collect::<Vec<_>>(), ["0", "1", "2"]);
+        Ok(())
+    }
+
     /// REQ-CST-030: outside Flatpak, a logind that refuses leaves the portal.
     #[tokio::test(flavor = "multi_thread")]
     async fn it_cst_030_portal_when_logind_refuses() -> R {

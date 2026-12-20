@@ -63,6 +63,7 @@ impl FakeDaemon {
             (keys::ALREADY_PLAYING.into(), v(Variant::from("ask"))),
             (keys::OPEN_WINDOW.into(), v(Variant::from(false))),
             (keys::IMAGE_ADVANCE.into(), v(Variant::from(8u32))),
+            (keys::IMAGE_TRANSITION.into(), v(Variant::from("wipe"))),
             (keys::GPU.into(), v(Variant::from("cpu_only"))),
             (keys::BURN_IN.into(), v(Variant::from(true))),
             (keys::PORT.into(), v(Variant::from(48123u16))),
@@ -297,6 +298,8 @@ async fn it_set_001_qt_preferences() -> R {
         "alreadyPlaying": "Ask",
         "images": "After some seconds",
         "imageSeconds": true,
+        "imageTransition": "Wipe",
+        "transitionEnabled": true,
         "gpu": "CPU only",
         "burnIn": true,
         "port": "48123",
@@ -306,6 +309,11 @@ async fn it_set_001_qt_preferences() -> R {
     });
     assert_eq!(v, want);
     assert_eq!(calls(&c), ["SetSetting open_window=true"]);
+    // REQ-SET-004: "Manually" turns the transition off.
+    assert_eq!(
+        err_line(&err, "qml: check-manual ")?,
+        serde_json::json!({"imageSeconds": false, "transitionEnabled": false})
+    );
     // REQ-L10N-010: the device rows are Tab stops, and an open row has its controls in the Tab order.
     let tabs = err_line(&err, "qml: check-tabs ")?;
     assert_eq!(
@@ -315,6 +323,7 @@ async fn it_set_001_qt_preferences() -> R {
             "alreadyPlayingBox",
             "imagesBox",
             "8",
+            "transitionBox",
             "gpuBox",
             "Burn in picture subtitles",
             "device 0",
@@ -325,8 +334,7 @@ async fn it_set_001_qt_preferences() -> R {
             "addField",
             "48123",
             "Open player window when casting",
-            "alreadyPlayingBox",
-            "imagesBox"
+            "alreadyPlayingBox"
         ])
     );
     Ok(())

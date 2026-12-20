@@ -27,7 +27,7 @@ gettext-rs = { version = "0.8.0", features = ["gettext-system"] }
 sjurygg-dbus = { path = "../sjurygg-dbus" }
 sjurygg-ui-model = { path = "../sjurygg-ui-model" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy", "service", "object-manager"] }
+zbus = { version = "6.7", default-features = false, features = ["tokio", "proxy", "service", "object-manager"] }
 
 [features]
 # Integration tests that need a private D-Bus bus (tests/self_check.rs).

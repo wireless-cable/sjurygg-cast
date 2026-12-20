@@ -85,21 +85,37 @@ struct Sniffed {
 }
 
 const MAGIC: &[u8] = b"#EXTM3U";
-const BOM: &[u8] = b"\xef\xbb\xbf";
 
-/// The start of `b` after a byte order mark and the bytes up to 0x20, which a player can skip.
-fn skip_start(b: &[u8]) -> &[u8] {
-    let b = b.strip_prefix(BOM).unwrap_or(b);
-    let n = b.iter().take_while(|&&c| c <= 0x20).count();
-    &b[n..]
+/// The start of `b` after the bytes that a player can skip: bytes up to 0x20, byte order marks (U+FEFF) and
+/// Unicode white space (`char::is_whitespace`, for example U+00A0 and U+3000). Players trim this prefix (Shaka
+/// `trim()`, ExoPlayer `isWhitespace`).
+fn skip_start(mut b: &[u8]) -> &[u8] {
+    loop {
+        let n = match b {
+            [c, ..] if *c <= 0x20 => 1,
+            // Only the first character: at most 4 bytes.
+            _ => match b[..b.len().min(4)]
+                .utf8_chunks()
+                .next()
+                .and_then(|c| c.valid().chars().next())
+            {
+                Some(c) if c == '\u{feff}' || c.is_whitespace() => c.len_utf8(),
+                _ => return b,
+            },
+        };
+        b = &b[n..];
+    }
 }
 
 /// Is `start` the start of a playlist? `None`: more bytes are necessary. `ended`: the body has no more bytes.
 fn decide(start: &[u8], ended: bool) -> Option<bool> {
-    if !ended && start.len() < BOM.len() && BOM.starts_with(start) {
+    let r = skip_start(start);
+    // The start of a character that the next bytes complete: it can be white space or a BOM.
+    if !ended
+        && std::str::from_utf8(r).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+    {
         return None;
     }
-    let r = skip_start(start);
     if r.len() >= MAGIC.len() {
         Some(r.starts_with(MAGIC))
     } else if !MAGIC.starts_with(r) || ended {
@@ -419,7 +435,8 @@ impl Relay {
             tracing::info!("web relay: {E}");
             return fail(StatusCode::BAD_GATEWAY, E);
         }
-        if name == Some(PLAYLIST) {
+        // Each name that the relay gave a `.m3u8` ending gets a rewritten playlist, never the body as it is.
+        if name == Some(PLAYLIST) || name.is_some_and(|n| n.ends_with(Ext::M3u8.suffix())) {
             const E: &str = "the HLS URL did not give a playlist";
             tracing::info!("web relay: {E}");
             return fail(StatusCode::BAD_GATEWAY, E);
@@ -1252,6 +1269,53 @@ mod tests {
 
     fn split(parts: &[&[u8]]) -> Vec<u8> {
         parts.join(crate::webfetch::tests::SPLIT)
+    }
+
+    /// A variant or a rendition playlist after U+3000, two BOMs or U+00A0 (players trim them) is
+    /// rewritten, also when the prefix comes in parts. A `.m3u8` name that gives no playlist gives 502.
+    #[tokio::test]
+    async fn m3u8_names_never_pass_unchanged() -> R {
+        let pl = b"#EXTM3U\n#EXTINF:4,\nhttp://192.168.0.1/a.ts\n";
+        let prefixes: [&[u8]; 3] = [
+            "\u{3000}".as_bytes(),
+            b"\xef\xbb\xbf\xef\xbb\xbf",
+            &split(&[b"\xc2", b"\xa0"]),
+        ];
+        let mut top = String::from("#EXTM3U\n");
+        let mut map = Vec::new();
+        for (i, p) in prefixes.iter().enumerate() {
+            top.push_str(&format!(
+                "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"/r{i}.m3u8\",NAME=\"a\"\n"
+            ));
+            let body = [*p, pl.as_slice()].concat();
+            map.push((["/r0.m3u8", "/r1.m3u8", "/r2.m3u8"][i], 200, body.clone()));
+            map.push((["/v0.m3u8", "/v1.m3u8", "/v2.m3u8"][i], 200, body));
+        }
+        for i in 0..3 {
+            top.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=1\n/v{i}.m3u8\n"));
+        }
+        top.push_str("#EXT-X-STREAM-INF:BANDWIDTH=1\n/video.m3u8\n");
+        map.push(("/video.m3u8", 200, b"\x47video".to_vec()));
+        map.push(("/m.m3u8", 200, top.into_bytes()));
+        let s = bodies(map).await?;
+        let r = relay(&format!("http://{}/m.m3u8", s.addr), "hls", &[s.addr]).await;
+        let text = body(r.serve(Some(PLAYLIST), &HeaderMap::new()).await).await?;
+        // u0-u2: renditions, u3-u5: variants.
+        for n in [
+            "u0.m3u8", "u1.m3u8", "u2.m3u8", "u3.m3u8", "u4.m3u8", "u5.m3u8",
+        ] {
+            assert!(text.contains(n), "{n} in {text:?}");
+            let res = r.serve(Some(n), &HeaderMap::new()).await;
+            assert_eq!(res.status(), StatusCode::OK, "{n}");
+            let t = body(res).await?;
+            assert!(
+                t.starts_with("#EXTM3U\n#EXTINF:4,\nu") && !t.contains("192.168"),
+                "{n}: {t:?}"
+            );
+        }
+        let res = r.serve(Some("u6.m3u8"), &HeaderMap::new()).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        Ok(())
     }
 
     /// A playlist is found also when it comes in parts, after 61 spaces (the 64-byte edge), or

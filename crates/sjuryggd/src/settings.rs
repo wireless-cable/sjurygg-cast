@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sjurygg_core::settings::{DeviceLimit, Gpu, ImageAdvance, Settings};
 use sjurygg_dbus::zbus::{OwnedVariant, Variant};
-use sjurygg_dbus::{Error, cast_mode_name, keys, parse_cast_mode};
+use sjurygg_dbus::{
+    Error, cast_mode_name, image_transition_name, keys, parse_cast_mode, parse_image_transition,
+};
 
 /// `$XDG_CONFIG_HOME/sjurygg/settings.toml`, or `$HOME/.config/sjurygg/settings.toml`.
 /// The text when [`default_path`] has no folder.
@@ -103,6 +105,10 @@ impl Store {
                 Variant::from(cast_mode_name(s.already_playing)),
             ),
             (keys::IMAGE_ADVANCE, Variant::from(image)),
+            (
+                keys::IMAGE_TRANSITION,
+                Variant::from(image_transition_name(s.image_transition)),
+            ),
             (keys::PORT, Variant::from(s.port)),
             (keys::OPEN_WINDOW, Variant::from(s.open_window)),
             (keys::GPU, Variant::from(gpu)),
@@ -127,6 +133,11 @@ pub fn set_key(s: &mut Settings, key: &str, value: &Variant<'_>) -> Result<(), E
                 n if n <= keys::IMAGE_SECONDS_MAX => ImageAdvance::AfterSeconds(n),
                 _ => return Err(bad()),
             };
+        }
+        keys::IMAGE_TRANSITION => {
+            s.image_transition = str_of(value)
+                .and_then(parse_image_transition)
+                .ok_or_else(bad)?;
         }
         keys::PORT => {
             let p = u16::try_from(value).map_err(|_| bad())?;
@@ -279,6 +290,35 @@ mod tests {
         assert!(!s.burn_in);
     }
 
+    /// REQ-SET-004: the five names pass and come back in `GetSettings`. Another name and another type do not pass.
+    #[test]
+    fn ut_set_004_image_transition_key() -> R {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::load(dir.path().join("settings.toml"));
+        let shown = |s: &Store| -> Result<String, Box<dyn std::error::Error>> {
+            Ok(String::try_from(
+                s.to_dbus()[keys::IMAGE_TRANSITION].try_clone()?,
+            )?)
+        };
+        assert_eq!(shown(&store)?, "fade");
+        for name in ["none", "fade", "fade_black", "slide", "wipe"] {
+            store.update(|s| set_key(s, keys::IMAGE_TRANSITION, &Variant::from(name)))?;
+            assert_eq!(shown(&store)?, name);
+        }
+        for bad in [
+            Variant::from("Fade"),
+            Variant::from(""),
+            Variant::from(1u32),
+        ] {
+            assert!(matches!(
+                store.update(|s| set_key(s, keys::IMAGE_TRANSITION, &bad)),
+                Err(Error::InvalidArgument(_))
+            ));
+        }
+        assert_eq!(shown(&store)?, "wipe", "a refused value changes nothing");
+        Ok(())
+    }
+
     /// REQ-MED-013: `SetDeviceLimit` checks the ranges, 0 is no limit, two zeros remove the entry, and the file
     /// keeps the limit.
     #[test]
@@ -387,7 +427,7 @@ mod tests {
     fn get_settings_keys() -> R {
         let dir = tempfile::tempdir()?;
         let m = Store::load(dir.path().join("s.toml")).to_dbus();
-        assert_eq!(m.len(), 6);
+        assert_eq!(m.len(), 7);
         assert_eq!(
             String::try_from(m[keys::ALREADY_PLAYING].try_clone()?)?,
             "ask"

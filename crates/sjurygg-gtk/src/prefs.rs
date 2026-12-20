@@ -59,6 +59,7 @@ struct Prefs {
     images: adw::ComboRow,
     image_row: adw::ActionRow,
     image_seconds: gtk::SpinButton,
+    transition: adw::ComboRow,
     gpu: adw::ComboRow,
     burn_in: adw::SwitchRow,
     devices: adw::PreferencesGroup,
@@ -157,6 +158,16 @@ impl Prefs {
             "",
             (1.0, f64::from(keys::IMAGE_SECONDS_MAX), 1.0),
         );
+        let transition = combo(
+            &tr("Transition between images"),
+            &[
+                tr("None"),
+                tr("Fade"),
+                tr("Fade through black"),
+                tr("Slide"),
+                tr("Wipe"),
+            ],
+        );
         let playback = adw::PreferencesGroup::builder()
             .title(tr("Playback"))
             .build();
@@ -164,6 +175,7 @@ impl Prefs {
         playback.add(&already_playing);
         playback.add(&images);
         playback.add(&image_row);
+        playback.add(&transition);
 
         let gpu = combo(&tr("Use GPU"), &[tr("Automatic"), tr("CPU only")]);
         let burn_in = adw::SwitchRow::builder()
@@ -227,6 +239,7 @@ impl Prefs {
             images,
             image_row,
             image_seconds,
+            transition,
             gpu,
             burn_in,
             devices,
@@ -262,6 +275,13 @@ impl Prefs {
         self.images.connect_selected_notify(move |_| p.set_image());
         let p = self.clone();
         on_settled(self, &self.image_seconds, move || p.set_image());
+        let p = self.clone();
+        self.transition.connect_selected_notify(move |r| {
+            p.set(
+                keys::IMAGE_TRANSITION,
+                Variant::from(model::image_transition(r.selected())),
+            );
+        });
         let p = self.clone();
         self.gpu.connect_selected_notify(move |r| {
             p.set(
@@ -299,13 +319,19 @@ impl Prefs {
 
     fn set_image(self: &Rc<Self>) {
         let manual = self.images.selected() == 0;
-        self.image_row.set_visible(!manual);
+        self.show_manual(manual);
         let v = model::image_advance(manual, self.image_seconds.value());
         self.set(keys::IMAGE_ADVANCE, Variant::from(v));
     }
 
+    /// "Manually" has no image time, and the transition has no effect (REQ-SET-004).
+    fn show_manual(&self, manual: bool) {
+        self.image_row.set_visible(!manual);
+        self.transition.set_sensitive(!manual);
+    }
+
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
+        self.toasts.add_toast(crate::toast(text));
     }
 
     /// The toast of a refused call. `InvalidArgument` has an English detail: the window says the range itself.
@@ -435,7 +461,8 @@ impl Prefs {
         self.open_window.set_active(v.open_window);
         self.already_playing.set_selected(v.already_playing);
         self.images.set_selected(u32::from(v.image_seconds != 0));
-        self.image_row.set_visible(v.image_seconds != 0);
+        self.show_manual(v.image_seconds == 0);
+        self.transition.set_selected(v.image_transition);
         self.image_seconds
             .set_value(f64::from(if v.image_seconds == 0 {
                 model::IMAGE_SECONDS_DEFAULT

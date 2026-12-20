@@ -9,10 +9,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sjurygg_core::plan::{AUDIO_BITRATE, Container, Output};
-use sjurygg_core::settings::Gpu;
+use sjurygg_core::plan::{
+    self, AUDIO_BITRATE, Capabilities, Container, Output, Probe, Reason, VideoCodec, VideoStream,
+};
+use sjurygg_core::settings::{DeviceLimit, Gpu, ImageTransition};
 use tokio::process::Child;
 
+use crate::image;
 use crate::planner;
 
 /// Seconds of one HLS segment.
@@ -123,11 +126,69 @@ pub fn segment_index(name: &str) -> Option<u32> {
     ok.then(|| n.parse().ok()).flatten()
 }
 
+/// The largest playlist that [`read_playlist`] reads. A live list of 15 segments has about 1 KiB.
+const MAX_PLAYLIST: u64 = 1 << 20;
+
+/// Reads a playlist in the HLS folder, which ffmpeg can write (B5): no link, no FIFO (the open does not wait), only
+/// a regular file of at most [`MAX_PLAYLIST`] bytes. Any other file is an error at once.
+pub fn read_playlist(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let f = crate::platform::open_nofollow(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("the playlist is not a regular file"));
+    }
+    let mut text = String::new();
+    f.take(MAX_PLAYLIST + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_PLAYLIST {
+        return Err(std::io::Error::other("the playlist is too large"));
+    }
+    Ok(text)
+}
+
+/// The tags that the hls muxer of ffmpeg writes with the options of [`args`].
+const LIVE_TAGS: [&str; 10] = [
+    "#EXTM3U",
+    "#EXT-X-VERSION",
+    "#EXT-X-TARGETDURATION",
+    "#EXT-X-MEDIA-SEQUENCE",
+    "#EXT-X-DISCONTINUITY-SEQUENCE",
+    "#EXT-X-PLAYLIST-TYPE",
+    "#EXT-X-INDEPENDENT-SEGMENTS",
+    "#EXTINF",
+    "#EXT-X-DISCONTINUITY",
+    "#EXT-X-ENDLIST",
+];
+
+/// The playlist of a live transcode for the receiver, made again from the playlist of ffmpeg (B5: ffmpeg can be
+/// compromised). Only the tags of [`LIVE_TAGS`] with a plain value (letters, digits, `.`, `,`, `-`: no URI and no
+/// quoted text) and segment names that [`segment_index`] accepts stay. All other lines go.
+pub fn live_playlist(text: &str) -> String {
+    let keep = |l: &str| {
+        segment_index(l).is_some()
+            || LIVE_TAGS.iter().any(|t| {
+                l.strip_prefix(t).is_some_and(|v| {
+                    v.is_empty()
+                        || v.strip_prefix(':').is_some_and(|v| {
+                            v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b".,-".contains(&b))
+                        })
+                })
+            })
+    };
+    text.lines()
+        .filter(|l| keep(l))
+        .flat_map(|l| [l, "\n"])
+        .collect()
+}
+
 /// The state of a VOD transcode that the HTTP server shares. Only the session task starts ffmpeg: a request
 /// asks it through `restart`, which holds one request at a time.
 pub struct Vod {
     dir: PathBuf,
     segments: u32,
+    /// The playlist of [`vod_playlist`]. The server serves it from memory, never from the folder, which ffmpeg can
+    /// write (B5).
+    playlist: String,
     /// The first segment of the running ffmpeg.
     first: std::sync::atomic::AtomicU32,
     /// The running ffmpeg ended with success: a missing segment after `first` does not come.
@@ -149,6 +210,10 @@ pub enum Wait {
 }
 
 impl Vod {
+    pub fn playlist(&self) -> &str {
+        &self.playlist
+    }
+
     fn path(&self, k: u32) -> PathBuf {
         self.dir
             .join(format!("{SEGMENT_PREFIX}{k}{SEGMENT_SUFFIX}"))
@@ -568,52 +633,7 @@ fn args(
             }
             None => a.extend(s(&["-vf", &vf.join(",")])),
         }
-        a.extend(s(&["-c:v", codec(e)]));
-        if *e == Encoder::Nvenc {
-            // NVENC makes a forced key frame an IDR frame only with this option.
-            a.extend(s(&["-forced-idr", "1"]));
-        }
-        if *e == Encoder::X264 {
-            // libx264 makes threads for each CPU, and each thread takes address space. 8
-            // threads: a 4K HEVC to 1080p transcode needs 3 GiB of the 6 GiB limit, not 4 GiB (on 16 CPUs).
-            a.extend(s(&[
-                "-preset",
-                "veryfast",
-                "-profile:v",
-                "high",
-                "-threads",
-                "8",
-            ]));
-        }
-        a.extend(s(&[
-            "-b:v",
-            &b.to_string(),
-            "-maxrate",
-            &b.to_string(),
-            "-bufsize",
-            &(2 * b).to_string(),
-        ]));
-        // A key frame at each segment start, so each segment plays alone and a seek is exact.
-        match vod {
-            None => a.extend(s(&[
-                "-force_key_frames",
-                &format!("expr:gte(t,n_forced*{SEGMENT})"),
-            ])),
-            // VOD: the forced key frames are the only key frames, and ffmpeg cuts at each of them
-            // (`-hls_time 1` below), so segment `k + i` starts at forced key frame `i`. No key frame after the start
-            // of the last segment of the playlist: the rest of the item stays in it.
-            Some((k, n)) => {
-                a.extend(s(&[
-                    "-force_key_frames",
-                    &format!("expr:gte(t,n_forced*{SEGMENT})*lt(n_forced,{})", n - k),
-                    "-g",
-                    "100000",
-                ]));
-                if *e == Encoder::X264 {
-                    a.extend(s(&["-sc_threshold", "0"]));
-                }
-            }
-        }
+        a.extend(encoder_args(e, b, vod));
     }
     if out.copy_audio {
         a.extend(s(&["-c:a", "copy"]));
@@ -635,6 +655,66 @@ fn args(
             "2",
         ]));
     }
+    a.extend(hls_args(dir, vod));
+    a
+}
+
+/// The video encoder, its bit rate `b` and its key frames. `vod` as for [`args`].
+fn encoder_args(e: &Encoder, b: u64, vod: Option<(u32, u32)>) -> Vec<OsString> {
+    let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+    let mut a = s(&["-c:v", codec(e)]);
+    if *e == Encoder::Nvenc {
+        // NVENC makes a forced key frame an IDR frame only with this option.
+        a.extend(s(&["-forced-idr", "1"]));
+    }
+    if *e == Encoder::X264 {
+        // libx264 makes threads for each CPU, and each thread takes address space. 8
+        // threads: a 4K HEVC to 1080p transcode needs 3 GiB of the 6 GiB limit, not 4 GiB (on 16 CPUs).
+        a.extend(s(&[
+            "-preset",
+            "veryfast",
+            "-profile:v",
+            "high",
+            "-threads",
+            "8",
+        ]));
+    }
+    a.extend(s(&[
+        "-b:v",
+        &b.to_string(),
+        "-maxrate",
+        &b.to_string(),
+        "-bufsize",
+        &(2 * b).to_string(),
+    ]));
+    // A key frame at each segment start, so each segment plays alone and a seek is exact.
+    match vod {
+        None => a.extend(s(&[
+            "-force_key_frames",
+            &format!("expr:gte(t,n_forced*{SEGMENT})"),
+        ])),
+        // VOD: the forced key frames are the only key frames, and ffmpeg cuts at each of them
+        // (`-hls_time 1` below), so segment `k + i` starts at forced key frame `i`. No key frame after the start
+        // of the last segment of the playlist: the rest of the item stays in it.
+        Some((k, n)) => {
+            a.extend(s(&[
+                "-force_key_frames",
+                &format!("expr:gte(t,n_forced*{SEGMENT})*lt(n_forced,{})", n - k),
+                "-g",
+                "100000",
+            ]));
+            if *e == Encoder::X264 {
+                a.extend(s(&["-sc_threshold", "0"]));
+            }
+        }
+    }
+    a
+}
+
+/// The HLS output in `dir`. `vod` as for [`args`].
+fn hls_args(dir: &Path, vod: Option<(u32, u32)>) -> Vec<OsString> {
+    let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+    let mut a = Vec::new();
     a.extend(s(&[
         "-f",
         "hls",
@@ -671,6 +751,262 @@ fn args(
     a
 }
 
+/// Frames per second of a slideshow.
+const FPS: u32 = 30;
+
+/// The most pictures and seconds in one slideshow. The device loads the next stream after it.
+const MAX_SHOW: usize = 1000;
+const MAX_SHOW_SECONDS: u32 = 86_400;
+
+/// The most pictures in one slideshow with `period` seconds for each. 0 for a period of 0.
+pub fn show_limit(period: u32) -> usize {
+    MAX_SHOW_SECONDS
+        .checked_div(period)
+        .map_or(0, |n| MAX_SHOW.min(n as usize))
+}
+
+/// The slideshow of [`start_show`] (REQ-CST-023).
+#[derive(Debug, Clone)]
+pub struct Show {
+    /// The pictures, in the order of the queue. [`image::frame`] opens each one shortly before its time.
+    pub pictures: Vec<PathBuf>,
+    /// Seconds for each picture.
+    pub period: u32,
+    pub transition: ImageTransition,
+}
+
+impl Show {
+    fn seconds(&self) -> u32 {
+        self.pictures.len() as u32 * self.period
+    }
+
+    /// The transition takes the last second of a picture, so a picture of 1 s has none.
+    fn transition(&self) -> ImageTransition {
+        match self.period {
+            0 | 1 => ImageTransition::None,
+            _ => self.transition,
+        }
+    }
+
+    /// The frames for each second that the encode run reads. Fade through black needs a black frame between two
+    /// pictures.
+    fn rate(&self) -> u32 {
+        match self.transition() {
+            ImageTransition::FadeBlack => 2,
+            _ => 1,
+        }
+    }
+
+    /// The frames from second `start` on: the place of each picture and its number of frames, at [`Show::rate`]. The
+    /// last picture has 2 s more, because a filter gives a frame only after it has the next one. `-t` cuts the rest.
+    fn schedule(&self, start: u32) -> Vec<(usize, u32)> {
+        let n = self.pictures.len();
+        (0..n)
+            .zip(1u32..)
+            .filter_map(|(i, end)| {
+                let end = end * self.period;
+                let from = start.max(end - self.period);
+                let more = if i + 1 == n { 2 } else { 0 };
+                (from < end).then(|| (i, (end - from + more) * self.rate()))
+            })
+            .collect()
+    }
+}
+
+/// The filter graph of a slideshow from second `start` on: [`FPS`] and the transitions. `framerate` blends each
+/// input frame into the next one over the time between them. Slide and wipe use a second copy of the stream that is 1 s
+/// ahead: only in the last second of a picture the two differ. The filters run only there, and not in the last picture.
+/// Never `blend` with an expression: it takes 5 to 15 CPU seconds for each second of a transition.
+/// ponytail: before a picture that cannot be read, a slide moves the picture over itself.
+fn show_graph(show: &Show, (w, h): (u32, u32), start: u32) -> String {
+    let n = show.period;
+    let on = format!(
+        "gte(mod(t+{start}\\,{n})\\,{})*lt(t+{start}\\,{})",
+        n.saturating_sub(1),
+        show.seconds() - n
+    );
+    let ahead = format!("[0:v]fps={FPS},split[a][b];[b]trim=start=1,setpts=PTS-STARTPTS[c]");
+    match show.transition() {
+        ImageTransition::None => format!("[0:v]fps={FPS}"),
+        ImageTransition::Fade | ImageTransition::FadeBlack => {
+            format!("[0:v]framerate=fps={FPS}:interp_start=0:interp_end=255:scene=100")
+        }
+        ImageTransition::Slide => {
+            format!("{ahead};[a][c]overlay=x=W*(1-mod(t\\,1)):eval=frame:enable={on}")
+        }
+        ImageTransition::Wipe => {
+            // The mask has no end: `-t` ends the run.
+            let m = "255*gte(X\\,W*(1-mod(T\\,1)))";
+            format!(
+                "{ahead};color=black:s={w}x2:r={FPS},format=yuv420p,geq=lum={m}:cb={m}:cr={m},\
+                 scale={w}:{h}:flags=neighbor[m];[a][c][m]maskedmerge=enable={on}"
+            )
+        }
+    }
+}
+
+/// The `ffmpeg` arguments of the encode run of a slideshow, from segment `k` of `segments` on. The input is raw frames
+/// on standard input. `audio`: a silent AAC track.
+fn show_args(
+    e: &Encoder,
+    show: &Show,
+    size: (u32, u32),
+    bitrate: u64,
+    (k, segments): (u32, u32),
+    dir: &Path,
+    audio: bool,
+) -> Vec<OsString> {
+    let mut a: Vec<OsString> = ["-v", "error", "-nostdin"].map(Into::into).into();
+    let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+    a.extend(hw_args(e));
+    a.extend(
+        planner::raw_input_args(size, show.rate())
+            .into_iter()
+            .map(OsString::from),
+    );
+    let start = k * SEGMENT;
+    let rest = show.seconds() - start;
+    // Raw video has no colour tags: without them a receiver guesses the matrix from the picture size.
+    let mut graph = format!(
+        "{},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,{}[v]",
+        show_graph(show, size, start),
+        pixel_filter(e)
+    );
+    if audio {
+        graph.push_str(";anullsrc=r=48000:cl=stereo[s]");
+    }
+    a.extend(s(&[
+        "-readrate",
+        "1",
+        "-readrate_initial_burst",
+        &burst(Some(rest.into())).to_string(),
+        "-i",
+        planner::INPUT,
+        "-filter_complex",
+        &graph,
+        "-map",
+        "[v]",
+        "-fps_mode",
+        "vfr",
+        "-t",
+        &rest.to_string(),
+    ]));
+    if audio {
+        let b = AUDIO_BITRATE.to_string();
+        a.extend(s(&["-map", "[s]", "-c:a", "aac", "-b:a", &b]));
+    }
+    let vod = Some((k, segments));
+    a.extend(encoder_args(e, bitrate, vod));
+    a.extend(hls_args(dir, vod));
+    a
+}
+
+/// `SJURYGG_SLIDESHOW_AUDIO=1`: each slideshow gets a silent AAC track, for a receiver that does not play a video
+/// without sound.
+fn show_audio() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SJURYGG_SLIDESHOW_AUDIO").is_some_and(|v| v == "1"))
+}
+
+/// The longest time that a run of the feeder waits for a first picture. The encode run has no frame then, and the first
+/// segment must be ready before [`START_TIMEOUT`]. The run then starts black.
+const FIRST_PICTURE: Duration = Duration::from_secs(10);
+
+/// Makes the raw frames of a slideshow and writes them to the encode run. One picture file is open at a time, and at
+/// most two frames and a black one are in memory.
+struct Feeder {
+    show: Show,
+    size: (u32, u32),
+    tools: Tools,
+    /// The places in the show of the pictures that cannot be read: no second try and no second message.
+    failed: std::sync::Mutex<std::collections::BTreeSet<usize>>,
+    errors: tokio::sync::mpsc::UnboundedSender<(usize, String)>,
+    /// [`FIRST_PICTURE`].
+    first: Duration,
+    /// The shortest limit for a next picture after that time, while there is still no picture to show.
+    next: Duration,
+}
+
+impl Feeder {
+    /// The frame of picture `i`, or `None` when sjurygg cannot read it in `limit`. A limit under [`Feeder::next`] is no
+    /// full try: after it, the picture is not a failed one.
+    async fn picture(&self, i: usize, limit: Duration) -> Option<Vec<u8>> {
+        let failed = || {
+            self.failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if failed().contains(&i) {
+            return None;
+        }
+        let frame = image::frame(&self.show.pictures[i], self.size, &self.tools);
+        let frame = match tokio::time::timeout(limit, frame).await {
+            Err(_) if limit < self.next => return None,
+            Err(_) => Err(TranscodeError::Timeout.to_string()),
+            Ok(r) => r,
+        };
+        match frame {
+            Ok(f) => Some(f),
+            Err(why) => {
+                if failed().insert(i) {
+                    let _ = self.errors.send((i, why));
+                }
+                None
+            }
+        }
+    }
+
+    /// Writes the frames from second `start` on. A picture that cannot be read gives the frame before it, or black when
+    /// there is none. The end of ffmpeg ends the task with a write error.
+    async fn run(
+        self: Arc<Self>,
+        start: u32,
+        mut out: impl tokio::io::AsyncWrite + Unpin,
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let luma = self.size.0 as usize * self.size.1 as usize;
+        let mut black = vec![16; luma];
+        black.resize(luma * 3 / 2, 128);
+        let dark = self.show.transition() == ImageTransition::FadeBlack;
+        let mut frame: Option<Vec<u8>> = None;
+        let end = tokio::time::Instant::now() + self.first;
+        let left = || end.saturating_duration_since(tokio::time::Instant::now());
+        for (i, count) in self.show.schedule(start) {
+            let mut back = (0..=i).rev();
+            while frame.is_none()
+                && !left().is_zero()
+                && let Some(j) = back.next()
+            {
+                frame = self.picture(j, left()).await;
+            }
+            let shown = frame.as_ref().unwrap_or(&black);
+            for _ in 1..count {
+                out.write_all(shown).await?;
+            }
+            let next = match i + 1 {
+                j if j < self.show.pictures.len() => {
+                    // With a frame to show, only the limit of the conversion applies.
+                    let limit = match frame {
+                        Some(_) => Duration::MAX,
+                        None => left().max(self.next),
+                    };
+                    self.picture(j, limit).await
+                }
+                _ => None,
+            };
+            // No fade to black and back when the same picture stays.
+            let last = if dark && next.is_some() {
+                &black
+            } else {
+                shown
+            };
+            out.write_all(last).await?;
+            frame = next.or(frame);
+        }
+        out.shutdown().await
+    }
+}
+
 /// A running transcode. Dropping it kills `ffmpeg` and deletes the folder (REQ-MED-011).
 pub struct Hls {
     // Field order is drop order: kill ffmpeg first, then delete its folder.
@@ -678,6 +1014,7 @@ pub struct Hls {
     // the folder behind in $XDG_RUNTIME_DIR (a tmpfs that the system clears at logout). Wait for the exit in a task
     // if that shows up.
     child: Child,
+    feeding: Feeding,
     dir: tempfile::TempDir,
     /// A VOD transcode: the shared state and what a restart needs.
     vod: Option<(Arc<Vod>, Respawn, tokio::sync::mpsc::Receiver<u32>)>,
@@ -693,12 +1030,11 @@ pub struct Hls {
     since: tokio::time::Instant,
 }
 
-/// What a run of ffmpeg needs: the arguments of [`start`]. A VOD transcode starts it again at other segments.
+/// What a run of ffmpeg needs: the arguments of [`start`] or [`start_show`]. A VOD transcode starts it again at other
+/// segments.
 struct Respawn {
-    file: File,
-    demuxer: &'static str,
+    input: Input,
     out: Output,
-    burn: Option<u32>,
     duration: Option<f64>,
     enc: Encoder,
     ffmpeg: PathBuf,
@@ -708,28 +1044,67 @@ struct Respawn {
     segments: Option<u32>,
 }
 
+enum Input {
+    /// A media file, with its demuxer and the picture subtitle stream to burn in.
+    File(File, &'static str, Option<u32>),
+    Show(Arc<Feeder>),
+}
+
+/// The task of [`Feeder::run`], empty for a file. The drop of the set ends it, and with it the conversion that runs.
+type Feeding = tokio::task::JoinSet<()>;
+
 impl Respawn {
-    /// Starts ffmpeg in `dir`: a VOD run at segment `k`, or the live run at `start` when `k` is `None`.
-    fn spawn(&self, dir: &Path, k: Option<u32>) -> Result<Child, TranscodeError> {
+    /// Starts ffmpeg in `dir`: a VOD run at segment `k`, or the live run at `start` when `k` is `None`. No await: see
+    /// [`Hls::ended`].
+    fn spawn(&self, dir: &Path, k: Option<u32>) -> Result<(Child, Feeding), TranscodeError> {
         let start = k.map_or(self.start, |k| f64::from(k * SEGMENT));
         let mut cmd = planner::command(&self.ffmpeg, planner::Job::Transcode(dir))
             .map_err(TranscodeError::from_spawn)?;
-        cmd.args(args(
-            &self.enc,
-            self.demuxer,
-            &self.out,
-            start,
-            self.burn,
-            self.duration,
-            dir,
-            k.zip(self.segments),
-        ))
-        .stdin(Stdio::from(crate::platform::tool_input(&self.file)?))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-        planner::spawn_confined(&mut cmd, planner::Job::Transcode(dir))
-            .map_err(TranscodeError::from_spawn)
+        let vod = k.zip(self.segments);
+        let (args, stdin) = match &self.input {
+            Input::File(file, demuxer, burn) => (
+                args(
+                    &self.enc,
+                    demuxer,
+                    &self.out,
+                    start,
+                    *burn,
+                    self.duration,
+                    dir,
+                    vod,
+                ),
+                Stdio::from(crate::platform::tool_input(file)?),
+            ),
+            Input::Show(f) => (
+                show_args(
+                    &self.enc,
+                    &f.show,
+                    f.size,
+                    self.out.video_bitrate,
+                    vod.unwrap_or((0, 1)),
+                    dir,
+                    show_audio(),
+                ),
+                Stdio::piped(),
+            ),
+        };
+        cmd.args(args)
+            .stdin(stdin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = planner::spawn_confined(&mut cmd, planner::Job::Transcode(dir))
+            .map_err(TranscodeError::from_spawn)?;
+        let mut feeding = Feeding::new();
+        if let (Input::Show(f), Some(pipe)) = (&self.input, child.stdin.take()) {
+            let (f, at) = (f.clone(), k.unwrap_or(0) * SEGMENT);
+            feeding.spawn(async move {
+                if let Err(e) = f.run(at, pipe).await {
+                    tracing::debug!("the slideshow input ended: {e}");
+                }
+            });
+        }
+        Ok((child, feeding))
     }
 }
 
@@ -771,6 +1146,7 @@ impl Hls {
         }
         let Self {
             child,
+            feeding,
             dir,
             vod,
             running,
@@ -818,17 +1194,16 @@ impl Hls {
                     // see the end of the old run and an empty folder (404).
                     v.first.store(k, std::sync::atomic::Ordering::SeqCst);
                     v.done.store(false, std::sync::atomic::Ordering::SeqCst);
-                    // The files of the old run leave its list no more (also `.tmp` files): remove all but the
-                    // playlist of the daemon, so that the folder does not grow at each seek. ponytail: a file that
-                    // the old run writes after this stays until the end of the item.
+                    // The files of the old run leave its list no more (also `.tmp` files): remove all, so that the
+                    // folder does not grow at each seek. ponytail: a file that the old run writes after this stays
+                    // until the end of the item.
                     for e in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-                        if e.file_name() != PLAYLIST {
-                            let _ = std::fs::remove_file(e.path());
-                        }
+                        let _ = std::fs::remove_file(e.path());
                     }
                     tracing::info!("ffmpeg restarts at segment {k}");
                     match respawn.spawn(dir.path(), Some(k)) {
-                        Ok(mut c) => {
+                        Ok((mut c, f)) => {
+                            *feeding = f;
                             *enomem = match c.stderr.take() {
                                 Some(e) => tokio::spawn(watch_stderr(e)),
                                 None => tokio::spawn(async { false }),
@@ -945,16 +1320,7 @@ pub async fn start(
     tools: &Tools,
 ) -> Result<Hls, TranscodeError> {
     let demuxer = planner::demuxer(container).ok_or(TranscodeError::Unsupported)?;
-    let runtime = runtime_dir().ok_or(TranscodeError::NoRuntimeDir)?;
-    #[cfg(windows)]
-    std::fs::create_dir_all(&runtime)?;
-    let mut b = tempfile::Builder::new();
-    b.prefix(FOLDER_PREFIX);
-    // tempfile makes 0755 without this. Windows: the folder of %LOCALAPPDATA% inherits the
-    // user-only access list.
-    #[cfg(unix)]
-    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let dir = b.tempdir_in(runtime)?;
+    let dir = folder()?;
     let enc = match out.size {
         // No video to encode.
         None => Encoder::X264,
@@ -965,7 +1331,7 @@ pub async fn start(
     // With a probed duration the daemon serves its own VOD playlist, and ffmpeg runs from the segment of
     // `start`. A copied video keeps the key frames of the source, so its cuts are not known before: live, as before.
     // Audio alone has no key frames to cut at, and a duration over `MAX_SEGMENTS` is live too.
-    // The playlist of the daemon is there before ffmpeg starts. `vod`: the segment count and the first segment.
+    // `vod`: the segment count, the first segment and the playlist of the daemon, which the server serves from memory.
     let vod = match duration.filter(|d| {
         d.is_finite()
             && *d > 0.0
@@ -974,24 +1340,119 @@ pub async fn start(
             && segment_count(*d) <= MAX_SEGMENTS
     }) {
         Some(d) => {
-            std::fs::write(dir.path().join(PLAYLIST), vod_playlist(d))?;
             let n = segment_count(d);
-            Some((n, ((start.max(0.0) / f64::from(SEGMENT)) as u32).min(n - 1)))
+            Some((
+                n,
+                ((start.max(0.0) / f64::from(SEGMENT)) as u32).min(n - 1),
+                vod_playlist(d),
+            ))
         }
         None => None,
     };
     let respawn = Respawn {
-        file: crate::platform::tool_input(file)?,
-        demuxer,
+        input: Input::File(crate::platform::tool_input(file)?, demuxer, burn),
         out: *out,
-        burn,
         duration,
         enc,
         ffmpeg: tools.ffmpeg.clone(),
         start,
-        segments: vod.map(|(n, _)| n),
+        segments: vod.as_ref().map(|(n, ..)| *n),
     };
-    let mut child = respawn.spawn(dir.path(), vod.map(|(_, k)| k))?;
+    launch(dir, respawn, vod).await
+}
+
+/// The new folder of a transcode, mode 0700, under `$XDG_RUNTIME_DIR`.
+fn folder() -> Result<tempfile::TempDir, TranscodeError> {
+    let runtime = runtime_dir().ok_or(TranscodeError::NoRuntimeDir)?;
+    #[cfg(windows)]
+    std::fs::create_dir_all(&runtime)?;
+    let mut b = tempfile::Builder::new();
+    b.prefix(FOLDER_PREFIX);
+    // tempfile makes 0755 without this. Windows: the folder of %LOCALAPPDATA% inherits the
+    // user-only access list.
+    #[cfg(unix)]
+    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    Ok(b.tempdir_in(runtime)?)
+}
+
+/// Starts the slideshow from `start` seconds on, and returns when the first segment is ready (REQ-CST-023): a VOD
+/// transcode of the whole show, with the encoder of a video. The video has the largest H.264 mode of the device and the
+/// limits of the user. The receiver gives the places in the show of the pictures that cannot be read, with the reason.
+/// An empty show and one over [`show_limit`] are an error.
+/// ponytail: at most 1080p with `libx264`: 4K takes about 4 CPUs for the whole show.
+pub async fn start_show(
+    show: Show,
+    start: f64,
+    caps: &Capabilities,
+    limit: &DeviceLimit,
+    tools: &Tools,
+) -> Result<(Hls, tokio::sync::mpsc::UnboundedReceiver<(usize, String)>), TranscodeError> {
+    if !(1..=show_limit(show.period)).contains(&show.pictures.len()) {
+        return Err(TranscodeError::Unsupported);
+    }
+    let mut enc = tools.encoder().await;
+    let (width, height) = match enc {
+        Encoder::X264 => (1920, 1080),
+        _ => (3840, 2160),
+    };
+    // The plan of a video of this size that the device does not play.
+    let screen = Probe {
+        container: Container::Other,
+        video: Some(VideoStream {
+            codec: VideoCodec::Other,
+            profile: None,
+            level: None,
+            bit_depth: 8,
+            width,
+            height,
+            fps: FPS,
+            duration: None,
+        }),
+        audio: None,
+        subtitles: Vec::new(),
+        bitrate: None,
+        duration: None,
+    };
+    let out = plan::output(&screen, caps, limit, &[Reason::Video]);
+    let size = out.size.ok_or(TranscodeError::Unsupported)?;
+    if size.0.min(size.1) < VAAPI_MIN {
+        enc = Encoder::X264;
+    }
+    let duration = f64::from(show.seconds());
+    let segments = segment_count(duration);
+    let first = ((start.max(0.0) / f64::from(SEGMENT)) as u32).min(segments - 1);
+    let (errors, failed) = tokio::sync::mpsc::unbounded_channel();
+    // The black frames of one picture give about this time. Under FIRST_PICTURE, so that the first try is a full one.
+    let next = Duration::from_secs(show.period.clamp(2, 8).into());
+    let respawn = Respawn {
+        input: Input::Show(Arc::new(Feeder {
+            show,
+            size,
+            tools: tools.clone(),
+            failed: Default::default(),
+            errors,
+            first: FIRST_PICTURE,
+            next,
+        })),
+        out,
+        duration: Some(duration),
+        enc,
+        ffmpeg: tools.ffmpeg.clone(),
+        start,
+        segments: Some(segments),
+    };
+    let vod = Some((segments, first, vod_playlist(duration)));
+    Ok((launch(folder()?, respawn, vod).await?, failed))
+}
+
+/// Starts ffmpeg in `dir` and returns when the first segment is ready. `vod`: the segment count, the first segment and
+/// the playlist of the daemon.
+async fn launch(
+    dir: tempfile::TempDir,
+    respawn: Respawn,
+    vod: Option<(u32, u32, String)>,
+) -> Result<Hls, TranscodeError> {
+    let (mut child, feeding) = respawn.spawn(dir.path(), vod.as_ref().map(|(_, k, _)| *k))?;
     let playlist = dir
         .path()
         .join(if vod.is_some() { FF_PLAYLIST } else { PLAYLIST });
@@ -999,15 +1460,14 @@ pub async fn start(
     // moves at the wall-clock speed from the first read, and a receiver that buffers falls behind the window and
     // jumps forward. A short item is complete about 2 s after the start, so the receiver gets it as VOD from the
     // first read. After `ENDLIST_WAIT` the item starts as live, as before.
-    let whole = vod.is_none() && duration.is_some_and(|d| short(d - start));
+    let whole = vod.is_none() && respawn.duration.is_some_and(|d| short(d - respawn.start));
     let begin = tokio::time::Instant::now();
     let ready = async {
         loop {
             if playlist.exists()
                 && (!whole
                     || begin.elapsed() >= ENDLIST_WAIT
-                    || std::fs::read_to_string(&playlist)
-                        .is_ok_and(|p| p.contains("#EXT-X-ENDLIST")))
+                    || read_playlist(&playlist).is_ok_and(|p| p.contains("#EXT-X-ENDLIST")))
             {
                 return Ok(());
             }
@@ -1030,11 +1490,12 @@ pub async fn start(
         None => tokio::spawn(async { false }),
     };
     let vod = match vod {
-        Some((segments, k)) => {
+        Some((segments, k, playlist)) => {
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             let v = Vod {
                 dir: dir.path().to_owned(),
                 segments,
+                playlist,
                 first: k.into(),
                 done: false.into(),
                 restart: tx,
@@ -1047,6 +1508,7 @@ pub async fn start(
     };
     Ok(Hls {
         child,
+        feeding,
         dir,
         vod,
         running: true,
@@ -1058,7 +1520,7 @@ pub async fn start(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// REQ-MED-012: a pick made while `ffmpeg` is missing is not kept. Once `ffmpeg` is there, the pick is kept.
     // Unix links, modes or sysfs.
     #[cfg(unix)]
@@ -1137,12 +1599,57 @@ mod tests {
             s.replace("-protocol_whitelist fd ", "-protocol_whitelist file ")
                 .replace(" -fd 0 ", " ")
                 .replace(" -i fd: ", " -i file:/proc/self/fd/0 ")
-                // The test folder is a Unix path; `join` adds `\`.
+                // The test folder is a Unix path; `join` adds `\`. The `\,` of a filter expression stays.
+                .replace("\\,", "\0")
                 .replace('\\', "/")
+                .replace('\0', "\\,")
                 // No `file:` on the output paths of Windows.
                 .replace(" /run/", " file:/run/")
         };
         s
+    }
+
+    /// B5 (#35): ffmpeg can put a FIFO, a link or a large file at the playlist. Each is an error at once: no wait,
+    /// no read of the link target, no read without limit.
+    #[cfg(unix)]
+    #[test]
+    fn read_playlist_refuses_fifo_link_and_large_file() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = dir.path().join(PLAYLIST);
+        std::fs::write(&p, "#EXTM3U\n")?;
+        assert_eq!(
+            read_playlist(&p)?,
+            "#EXTM3U\n",
+            "control: a regular file reads"
+        );
+        std::fs::remove_file(&p)?;
+        let made = std::process::Command::new("mkfifo").arg(&p).status()?;
+        assert!(made.success());
+        let t = std::time::Instant::now();
+        assert!(read_playlist(&p).is_err(), "FIFO");
+        assert!(t.elapsed() < Duration::from_secs(1), "the FIFO blocked");
+        std::fs::remove_file(&p)?;
+        let target = dir.path().join("t");
+        std::fs::write(&target, "#EXTM3U\n")?;
+        std::os::unix::fs::symlink(&target, &p)?;
+        assert!(read_playlist(&p).is_err(), "link");
+        std::fs::remove_file(&p)?;
+        std::fs::write(&p, vec![b'#'; MAX_PLAYLIST as usize + 1])?;
+        assert!(read_playlist(&p).is_err(), "large file");
+        Ok(())
+    }
+
+    /// B5 (#39): the live playlist for the receiver has only the tags of ffmpeg with plain values and segment names.
+    #[test]
+    fn live_playlist_keeps_only_ffmpeg_lines() {
+        let ff = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n\
+                  #EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:4.000000,\ns7.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3.5,\ns8.ts\n\
+                  #EXT-X-ENDLIST\n";
+        assert_eq!(live_playlist(ff), ff);
+        let bad = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://evil/k\"\n#EXT-X-MAP:URI=\"x.mp4\"\n\
+                   #EXTINF:4,http://evil/t\n#EXTINF:4,\nhttp://evil/s0.ts\n/s0.ts\ns01.ts\n#comment\n\
+                   #EXT-X-ENDLISTX\n#EXT-X-VERSION:3\"\ns0.ts\n";
+        assert_eq!(live_playlist(bad), "#EXTM3U\n#EXTINF:4,\ns0.ts\n");
     }
 
     /// The VOD playlist names each segment of the item, the last one with the rest of the duration.
@@ -1184,6 +1691,115 @@ mod tests {
             hls_mime(FF_PLAYLIST),
             None,
             "the playlist of ffmpeg is served"
+        );
+    }
+
+    fn show(n: usize, period: u32, transition: ImageTransition) -> Show {
+        Show {
+            pictures: vec![PathBuf::from("/p"); n],
+            period,
+            transition,
+        }
+    }
+
+    /// REQ-CST-023: the frames that the daemon writes, from the start and from a restart in the middle of a picture.
+    #[test]
+    fn ut_cst_023_schedule() {
+        use ImageTransition::{Fade, FadeBlack};
+        assert_eq!(show(3, 8, Fade).schedule(0), [(0, 8), (1, 8), (2, 10)]);
+        assert_eq!(show(3, 8, Fade).schedule(8), [(1, 8), (2, 10)]);
+        assert_eq!(show(3, 8, Fade).schedule(12), [(1, 4), (2, 10)]);
+        assert_eq!(show(3, 5, Fade).schedule(4), [(0, 1), (1, 5), (2, 7)]);
+        // Two frames for each second, but no black frame in a picture of 1 s.
+        assert_eq!(show(2, 8, FadeBlack).schedule(12), [(1, 12)]);
+        assert_eq!(show(2, 1, FadeBlack).schedule(0), [(0, 1), (1, 3)]);
+        assert_eq!(show(1000, 1, Fade).schedule(0).len(), 1000);
+    }
+
+    /// REQ-CST-023: no stream for an empty show, or for one outside the limits.
+    #[tokio::test]
+    async fn ut_cst_023_show_limits() {
+        for (n, period) in [(0, 8), (3, 0), (1001, 1), (25, 3600), (2, u32::MAX)] {
+            let show = Show {
+                pictures: vec![PathBuf::new(); n],
+                period,
+                transition: ImageTransition::Fade,
+            };
+            let caps = plan::DeviceModel::ChromecastGen3.capabilities();
+            let tools = Tools::new(Gpu::CpuOnly);
+            let r = start_show(show, 0.0, &caps, &DeviceLimit::default(), &tools).await;
+            assert!(
+                matches!(r, Err(TranscodeError::Unsupported)),
+                "{n} × {period}"
+            );
+        }
+        for (period, most) in [(0, 0), (1, 1000), (86, 1000), (87, 993), (3600, 24)] {
+            assert_eq!(show_limit(period), most, "{period}");
+        }
+    }
+
+    /// REQ-SET-004: the arguments of the encode run for each transition. B5: it reads only raw video.
+    #[test]
+    fn ut_set_004_show_arguments() {
+        use ImageTransition::{Fade, FadeBlack, None, Slide, Wipe};
+        let dir = Path::new("/run/user/1/sjurygg-x");
+        let of = |s: Show, k: u32, audio: bool| {
+            let n = segment_count(s.seconds().into());
+            joined(&show_args(
+                &Encoder::X264,
+                &s,
+                (1920, 1080),
+                8_000_000,
+                (k, n),
+                dir,
+                audio,
+            ))
+        };
+        for (t, rate, graph) in [
+            (None, 1, "[0:v]fps=30,setparams="),
+            (Fade, 1, "[0:v]framerate=fps=30:"),
+            (FadeBlack, 2, "[0:v]framerate=fps=30:"),
+            (
+                Slide,
+                1,
+                ":eval=frame:enable=gte(mod(t+8\\,8)\\,7)*lt(t+8\\,16),",
+            ),
+            (
+                Wipe,
+                1,
+                "maskedmerge=enable=gte(mod(t+8\\,8)\\,7)*lt(t+8\\,16),",
+            ),
+        ] {
+            let a = of(show(3, 8, t), 2, false);
+            let input = format!(
+                "-protocol_whitelist file -format_whitelist rawvideo -codec_whitelist rawvideo -f rawvideo \
+                 -pixel_format yuv420p -video_size 1920x1080 -framerate {rate} -readrate 1 \
+                 -readrate_initial_burst 17 -i file:/proc/self/fd/0 "
+            );
+            assert!(a.contains(&input), "{t:?}: {a}");
+            assert!(a.contains(graph), "{t:?}: {a}");
+            for part in [
+                ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p[v] ",
+                " -t 16 ",
+                "*lt(n_forced,4) -g 100000 ",
+                " -start_number 2 -output_ts_offset 8 ",
+            ] {
+                assert!(a.contains(part), "{t:?}: {part} in {a}");
+            }
+            assert!(a.ends_with("/ff.m3u8") && !a.contains("aac"), "{a}");
+        }
+        // A picture of 1 s has no transition.
+        for t in [Fade, FadeBlack, Slide, Wipe] {
+            let a = of(show(8, 1, t), 0, false);
+            assert!(
+                a.contains("-framerate 1 ") && a.contains("[0:v]fps=30,set"),
+                "{a}"
+            );
+        }
+        let a = of(show(3, 8, Fade), 0, true);
+        assert!(
+            a.contains(";anullsrc=") && a.contains("-map [s] -c:a aac "),
+            "{a}"
         );
     }
 
@@ -1243,11 +1859,12 @@ mod tests {
         );
     }
 
-    fn vod(dir: &Path, segments: u32) -> (Arc<Vod>, tokio::sync::mpsc::Receiver<u32>) {
+    pub(crate) fn vod(dir: &Path, segments: u32) -> (Arc<Vod>, tokio::sync::mpsc::Receiver<u32>) {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let v = Vod {
             dir: dir.to_owned(),
             segments,
+            playlist: vod_playlist(f64::from(segments * SEGMENT)),
             first: 0.into(),
             done: false.into(),
             restart: tx,
@@ -1766,6 +2383,376 @@ pub(crate) mod it {
         )
         .await
         .map_err(err)
+    }
+
+    /// A PNG of 64 × 36 with the ffmpeg source `lavfi`.
+    pub(crate) fn picture(dir: &Path, name: &str, lavfi: &str) -> io::Result<PathBuf> {
+        let path = dir.canonicalize()?.join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", lavfi])
+            .args(["-frames:v", "1", "-pix_fmt", "rgb24"])
+            .arg(&path)
+            .status()?;
+        made.success()
+            .then_some(path)
+            .ok_or_else(|| err("ffmpeg could not make the picture"))
+    }
+
+    /// The frames of the segments in `dir`, each one as the mean colour (Y, U, V) of its 4 columns.
+    fn columns(dir: &Path) -> io::Result<Vec<[[u8; 3]; 4]>> {
+        use std::io::Write;
+        let mut names: Vec<u32> = std::fs::read_dir(dir)?
+            .flatten()
+            .filter_map(|e| segment_index(e.file_name().to_str()?))
+            .collect();
+        names.sort();
+        let mut ts = Vec::new();
+        for k in names {
+            ts.extend(std::fs::read(dir.join(format!("s{k}.ts")))?);
+        }
+        let mut all = tempfile::NamedTempFile::new()?;
+        all.write_all(&ts)?;
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(all.path())
+            .args(["-fps_mode", "passthrough", "-vf"])
+            .args(["scale=4:1:flags=area,format=yuv444p", "-f", "rawvideo", "-"])
+            .output()?;
+        Ok(out
+            .stdout
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|f| std::array::from_fn(|c| [f[c], f[4 + c], f[8 + c]]))
+            .collect())
+    }
+
+    const WHITE: [u8; 3] = [235, 128, 128];
+    const BLACK: [u8; 3] = [16, 128, 128];
+    const RED: [u8; 3] = [63, 102, 240];
+    const BLUE: [u8; 3] = [32, 240, 118];
+
+    #[track_caller]
+    fn near(got: [[u8; 3]; 4], want: [[u8; 3]; 4], what: &str) {
+        let ok = got
+            .iter()
+            .flatten()
+            .zip(want.iter().flatten())
+            .all(|(a, b)| a.abs_diff(*b) <= 6);
+        assert!(ok, "{what}: {got:?}, not {want:?}");
+    }
+
+    async fn begin(
+        show: Show,
+        at: f64,
+        gpu: Gpu,
+    ) -> io::Result<(Hls, tokio::sync::mpsc::UnboundedReceiver<(usize, String)>)> {
+        let limit = DeviceLimit {
+            max_height: Some(180),
+            max_bitrate: None,
+        };
+        let caps = DeviceModel::ChromecastGen3.capabilities();
+        start_show(show, at, &caps, &limit, &Tools::new(gpu))
+            .await
+            .map_err(err)
+    }
+
+    /// REQ-SET-004, REQ-CST-023: the frames of each transition, brightness and colour. Picture 1 is white, picture 2
+    /// is red on its left half and blue on its right half, picture 3 is black. Each picture shows 2 s.
+    #[tokio::test]
+    async fn it_set_004_transitions() -> io::Result<()> {
+        use ImageTransition::{Fade, FadeBlack, None, Slide, Wipe};
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        let pictures = vec![
+            picture(d, "1.png", "color=white:s=64x36")?,
+            picture(
+                d,
+                "2.png",
+                "color=red:s=64x36,format=rgb24,drawbox=x=32:w=32:h=36:color=blue:t=fill",
+            )?,
+            picture(d, "3.png", "color=black:s=64x36")?,
+        ];
+        let two = [RED, RED, BLUE, BLUE];
+        let mix = |a: [u8; 3], b: [u8; 3]| {
+            std::array::from_fn(|i| ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8)
+        };
+        for (transition, gpu, first, second) in [
+            (None, Gpu::CpuOnly, [WHITE; 4], two),
+            (
+                Fade,
+                Gpu::CpuOnly,
+                [
+                    mix(WHITE, RED),
+                    mix(WHITE, RED),
+                    mix(WHITE, BLUE),
+                    mix(WHITE, BLUE),
+                ],
+                [
+                    mix(RED, BLACK),
+                    mix(RED, BLACK),
+                    mix(BLUE, BLACK),
+                    mix(BLUE, BLACK),
+                ],
+            ),
+            (FadeBlack, Gpu::CpuOnly, [BLACK; 4], [BLACK; 4]),
+            (
+                Slide,
+                Gpu::CpuOnly,
+                [WHITE, WHITE, RED, RED],
+                [RED, RED, BLACK, BLACK],
+            ),
+            (
+                Wipe,
+                Gpu::CpuOnly,
+                [WHITE, WHITE, BLUE, BLUE],
+                [RED, RED, BLACK, BLACK],
+            ),
+            // The encoder of a video on this machine.
+            (None, Gpu::Auto, [WHITE; 4], two),
+        ] {
+            let show = Show {
+                pictures: pictures.clone(),
+                period: 2,
+                transition,
+            };
+            let (mut hls, mut failed) = begin(show, 0.0, gpu).await?;
+            assert!(hls.ended().await);
+            let f = columns(hls.dir())?;
+            assert_eq!(f.len(), 180, "{transition:?}");
+            for (at, want) in [
+                // Frame 30 is the first one of the transition: nothing of picture 2 yet.
+                (0, [WHITE; 4]),
+                (29, [WHITE; 4]),
+                (30, [WHITE; 4]),
+                (45, first),
+                (60, two),
+                (89, two),
+                (90, two),
+                (105, second),
+                (120, [BLACK; 4]),
+                (150, [BLACK; 4]),
+                (165, [BLACK; 4]),
+                (179, [BLACK; 4]),
+            ] {
+                near(f[at], want, &format!("{transition:?}, frame {at}"));
+            }
+            // No flash: in a fade, one frame is at most 1/15 of the way.
+            for i in (1..180).filter(|i| transition != None || i % 60 != 0) {
+                for c in 0..4 {
+                    let step = f[i][c][0].abs_diff(f[i - 1][c][0]);
+                    let moves = matches!(transition, Slide | Wipe);
+                    assert!(moves || step <= 24, "{transition:?}, frame {i}: {:?}", f[i]);
+                }
+            }
+            assert!(failed.try_recv().is_err());
+        }
+        Ok(())
+    }
+
+    /// REQ-CST-023: a start in the middle, then a request for a segment before it. Each run names its segments and
+    /// times as the whole show, and shows the picture of that time.
+    #[tokio::test]
+    async fn it_cst_023_restart_at_a_segment() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pictures = [(1, "white"), (2, "red"), (3, "black")]
+            .map(|(i, c)| {
+                picture(
+                    dir.path(),
+                    &format!("{i}.png"),
+                    &format!("color={c}:s=64x36"),
+                )
+            })
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?;
+        let show = Show {
+            pictures,
+            period: 6,
+            transition: ImageTransition::Wipe,
+        };
+        // Second 8 of 18: picture 2 from its third second on.
+        let (mut hls, _failed) = begin(show, 9.0, Gpu::CpuOnly).await?;
+        assert!(hls.ended().await);
+        let pts = first_pts(&hls.dir().join("s2.ts"), "v")?;
+        assert!((9.3..9.6).contains(&pts), "{pts}");
+        let f = columns(hls.dir())?;
+        assert_eq!(f.len(), 300);
+        near(f[0], [RED; 4], "second 8");
+        near(f[105], [RED, RED, BLACK, BLACK], "second 11.5");
+        near(f[120], [BLACK; 4], "second 12");
+        let vod = hls.vod().ok_or_else(|| err("the show is not VOD"))?;
+        assert!(vod.playlist().contains("s4.ts") && !vod.playlist().contains("s5.ts"));
+        let seen = hls.dir().to_owned();
+        // `ended` takes the request, and then gives the end of the new run.
+        let (w, ended) = tokio::join!(vod.wait_for(0), hls.ended());
+        assert_eq!((w, ended), (Wait::Ready, true));
+        let pts = first_pts(&seen.join("s0.ts"), "v")?;
+        assert!((1.3..1.6).contains(&pts), "{pts}");
+        near(columns(&seen)?[0], [WHITE; 4], "second 0");
+        Ok(())
+    }
+
+    /// An output of the feeder that counts the files in `dir` that this process has open at each write.
+    struct Sink {
+        bytes: Vec<u8>,
+        dir: PathBuf,
+        open: usize,
+    }
+
+    impl tokio::io::AsyncWrite for Sink {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            b: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            self.open += std::fs::read_dir("/proc/self/fd")?
+                .flatten()
+                .filter(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.starts_with(&self.dir)))
+                .count();
+            self.bytes.extend(b);
+            std::task::Poll::Ready(Ok(b.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// REQ-CST-023: a picture that cannot be read gives the frame before it, black when there is none, one message, and
+    /// no fade to black. No picture file stays open while the frames go out.
+    #[tokio::test]
+    async fn it_cst_023_failed_pictures() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path().canonicalize()?;
+        let bad = d.join("bad.jpg");
+        std::fs::write(&bad, b"\xff\xd8\xff\xe0 not a picture")?;
+        let white = picture(&d, "1.png", "color=white:s=64x36")?;
+        let red = picture(&d, "2.png", "color=red:s=64x36")?;
+        let (errors, mut failed) = tokio::sync::mpsc::unbounded_channel();
+        let feeder = Arc::new(Feeder {
+            show: Show {
+                pictures: vec![bad.clone(), white, bad, red],
+                period: 2,
+                transition: ImageTransition::FadeBlack,
+            },
+            size: (64, 36),
+            tools: Tools::new(Gpu::CpuOnly),
+            failed: Default::default(),
+            errors,
+            first: FIRST_PICTURE,
+            next: FIRST_PICTURE,
+        });
+        let run = async |start: u32| -> io::Result<String> {
+            let mut sink = Sink {
+                bytes: Vec::new(),
+                dir: d.clone(),
+                open: 0,
+            };
+            feeder.clone().run(start, &mut sink).await?;
+            assert_eq!(sink.open, 0, "a picture file stays open");
+            let (frames, rest) = sink.bytes.as_chunks::<{ 64 * 36 * 3 / 2 }>();
+            assert!(rest.is_empty());
+            Ok(frames
+                .iter()
+                .map(|f| match f[0] {
+                    0..20 => 'b',
+                    230.. => 'w',
+                    _ => 'r',
+                })
+                .collect())
+        };
+        // Two frames for each second: 4 for each picture, and 4 more at the end.
+        assert_eq!(run(0).await?, "bbbbwwwwwwwbrrrrrrrr");
+        let first: Vec<usize> = [failed.try_recv(), failed.try_recv()]
+            .into_iter()
+            .filter_map(|r| r.ok().map(|(i, _)| i))
+            .collect();
+        assert_eq!(first, [0, 2]);
+        // A restart at picture 3 finds the picture before it.
+        assert_eq!(run(4).await?, "wwwbrrrrrrrr");
+        assert!(failed.try_recv().is_err(), "a second message");
+        Ok(())
+    }
+
+    /// A feeder for pictures of 64 × 36 with an ffmpeg that never ends on a JPEG, and 1 s for each picture.
+    fn slow_feeder(
+        pictures: Vec<PathBuf>,
+        (first, next): (u64, u64),
+    ) -> (
+        Arc<Feeder>,
+        tokio::sync::mpsc::UnboundedReceiver<(usize, String)>,
+    ) {
+        let (errors, failed) = tokio::sync::mpsc::unbounded_channel();
+        let mut tools = Tools::new(Gpu::CpuOnly);
+        tools.ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/hang-jpeg.sh");
+        let feeder = Feeder {
+            show: Show {
+                pictures,
+                period: 1,
+                transition: ImageTransition::None,
+            },
+            size: (64, 36),
+            tools,
+            failed: Default::default(),
+            errors,
+            first: Duration::from_secs(first),
+            next: Duration::from_secs(next),
+        };
+        (Arc::new(feeder), failed)
+    }
+
+    /// REQ-CST-023: the conversions of the first three pictures hang. They share one limit: the stream starts black after
+    /// it, and the fourth picture shows.
+    #[tokio::test]
+    async fn it_cst_023_first_pictures_hang() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path().canonicalize()?;
+        let hang = picture(&d, "1.jpg", "color=white:s=64x36")?;
+        let white = picture(&d, "2.png", "color=white:s=64x36")?;
+        let (feeder, mut failed) =
+            slow_feeder(vec![hang.clone(), hang.clone(), hang, white], (4, 1));
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), feeder.run(0, &mut bytes))
+            .await
+            .map_err(err)??;
+        let white: Vec<bool> = bytes.chunks(64 * 36 * 3 / 2).map(|f| f[0] > 200).collect();
+        assert_eq!(white, [false, false, false, true, true, true]);
+        for want in 0..3 {
+            let (i, why) = failed.recv().await.ok_or_else(|| err("no error"))?;
+            assert_eq!((i, why), (want, TranscodeError::Timeout.to_string()));
+        }
+        Ok(())
+    }
+
+    /// REQ-CST-023: a start at a damaged picture after many slow ones. The search for a picture before it ends at the limit, and the
+    /// pictures without a full try are not failed ones.
+    #[tokio::test]
+    async fn it_cst_023_search_back_has_a_limit() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path().canonicalize()?;
+        let mut pictures = vec![picture(&d, "1.jpg", "color=white:s=64x36")?; 29];
+        let bad = d.join("bad.gif");
+        std::fs::write(&bad, b"GIF89a not a picture")?;
+        pictures.push(bad);
+        let (feeder, mut failed) = slow_feeder(pictures, (2, 2));
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), feeder.run(29, &mut bytes))
+            .await
+            .map_err(err)??;
+        // 1 s of the picture, and 2 s more.
+        assert_eq!(bytes.len(), 3 * 64 * 36 * 3 / 2);
+        assert!(bytes[0] < 20, "black");
+        assert_eq!(failed.try_recv().ok().map(|(i, _)| i), Some(29));
+        assert!(failed.try_recv().is_err(), "a picture without a full try");
+        Ok(())
     }
 
     /// The first packet time of the `v` or `a` stream of `seg`.

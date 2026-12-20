@@ -172,6 +172,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > `sjurygg-sandbox.exe`, no tool runs.
 > **Tests:** `it_arc_007_iloc_bomb_fails_in_the_memory_limit`, `it_arc_007_sandbox_hides_home_and_the_runtime_dir`,
 > `ut_arc_007_no_sandbox_fails_closed`, `ut_arc_007_prlimit_outside_usr_is_bound`,
+> `it_arc_007_received_descriptors_stay_out_of_the_sandbox`,
 > `it_arc_007_transcode_limit_stops_a_frame_queue`, `it_arc_007_4k_transcode_in_the_sandbox`, `it_med_012_gpu_encoder_or_cpu`, (VM) `t_win_00_real_path`, (VM)
 > `t_win_01_start`, (VM) `t_win_02_read`, (VM) `t_win_03_write`, (VM) `t_win_04_network`, (VM) `t_win_05_daemon_pipe`,
 > (VM) `t_win_06_child_process`, (VM) `t_win_07_kill`, (VM) `t_win_07_memory`, (VM) `t_win_10_fail_closed`, (VM)
@@ -312,7 +313,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Tests:** `new_session_id_ends_the_session`, `stopped_app_ends_the_session`, `stop_while_loading_stops_the_app`, `stop_while_the_next_item_loads_stops_the_app`, `stop_before_the_load_answer_stops_the_device`, `stop_with_no_app_sends_nothing`,
 > `stop_on_the_device_ends_the_session`, `stop_on_the_device_after_a_load_with_the_same_id`,
 > `stale_idle_with_the_same_id_does_not_end_the_new_item`, `stale_broadcast_with_request_id_0_does_not_end_the_new_item`,
-> `stop_on_the_device_after_a_load_answered_with_idle`
+> `stop_on_the_device_after_a_load_answered_with_idle`, `stop_on_the_device_ends_an_image_cast`
 > **Rationale:** The FUTO SDK restarts the app in a loop and keeps a stale session.
 
 > **REQ-CST-004 (MUST)** — Item errors reach the user.
@@ -375,11 +376,35 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Tests:** `ut_cst_021_append_keeps_current`, `ut_cst_021_replace_starts_at_first_new_item`, `ut_cst_021_jump_reloads_current`, `it_cst_021_cast_session_and_ask`, `it_cst_021_cast_right_after_stop_starts_a_new_session`, `it_cst_001_cast_next_stop_end_to_end`, `ut_cst_021_dialog_text`, `ut_cst_021_cli_opens_dialog`, `ui_040_command_line`, `test_cst_021_ask_user_starts_the_dialog`, `test_cst_021_no_dialog_program_appends`, `ut_cst_021_ask_queue_arguments`, `ut_cst_021_file_uris`, `it_cst_021_qt_queue_dialog`, (planned) MV-CST-021
 
 > **REQ-CST-022 (MUST)** — Images in the queue.
-> **Requirement:** An image stays on the screen until the user selects Next, or for N seconds, per REQ-SET-003.
-> **Acceptance:** With N = 8, the next item starts 8 s ± 1 s after the image shows.
+> **Requirement:** With the setting "Manually" of REQ-SET-003, an image stays on the screen until the user selects
+> Next. With "After N seconds", an image stays on the screen for N seconds. Then the next item shows. For two or more
+> images in sequence, REQ-CST-023 applies.
+> **Acceptance:** With N = 8 and an image before a video, the video starts 8 s ± 1 s after the image shows.
 > **Tests:** `it_cst_022_image_shows_for_n_seconds`, `it_cst_022_manual_image_waits_for_next`,
-> `it_cst_022_last_image_stops_the_device`, `it_cst_022_fcast_receiver_shows_images` (FCast Receiver Desktop, v4,
-> `#[ignore]`)
+> `it_cst_022_last_image_stops_the_device`, `ut_cst_022_image_end`,
+> `it_cst_022_time_starts_when_the_device_has_the_picture`, `it_cst_022_next_image_is_ready_before_its_turn`,
+> `it_cst_022_changed_next_image_is_prepared`, `it_cst_022_failed_picture_is_logged`,
+> `it_cst_022_error_of_the_item_before_is_ignored`,
+> `it_cst_022_images_on_a_google_tv`, `it_cst_022_image_load_answered_with_idle`
+
+> **REQ-CST-023 (MUST)** — Slideshow.
+> **Requirement:** With "After N seconds" (REQ-SET-003), sjurygg sends two or more images in sequence in the queue as
+> one video stream. The device does not load between two images of the stream, and the screen does not go black
+> between them. Each image shows for N seconds. The last second of this time shows the transition of REQ-SET-004 to
+> the next image. When N is 1, there is no transition. An image fills the screen as much as its shape permits, and the
+> remaining area is black. The player shows the title of the image that is on the screen. Next and Previous go to the
+> adjacent image in the stream, and the new image shows in 5 seconds or less. An image that sjurygg cannot read does
+> not stop the stream: the image before it stays on the screen, and sjurygg shows the item error.
+> **Acceptance:** With N = 8 and a queue of 3 images, the device receives one load. Image 2 shows 8 s ± 1 s after
+> image 1 shows, and image 3 shows 8 s ± 1 s after image 2. No black frame shows between them. The device stops 24 s ±
+> 2 s after image 1 shows.
+> **Tests:** `it_cst_023_one_load`, `it_cst_023_next_and_previous`, `it_cst_023_failed_picture_shows_the_error`,
+> `it_cst_023_reconnect`, `it_cst_023_no_stream_without_ffmpeg`, `it_cst_023_frames`, `it_cst_023_failed_pictures`,
+> `it_cst_023_late_error_corrects_the_item`, `it_cst_023_failed_stream_is_not_tried_again`,
+> `it_cst_023_first_pictures_hang`, `it_cst_023_search_back_has_a_limit`, `ut_cst_023_show_limits`,
+> `it_cst_023_restart_at_a_segment`, `ut_cst_023_item_from_the_position`, `ut_cst_023_schedule`,
+> `ut_cst_023_hung_search_gives_up_for_all_files`,
+> `it_cst_023_fcast_receiver_shows_images` (FCast Receiver Desktop, v4, `#[ignore]`)
 
 > **REQ-CST-030 (MUST)** — Keep the PC awake.
 > **Requirement:** While an item plays, sjurygg inhibits system suspend through logind. In Flatpak, or when logind is
@@ -454,11 +479,13 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > `set_burn_in_applies_to_the_next_item`, `it_med_022_burn_in_a_pgs_stream`
 
 > **REQ-MED-030 (MUST)** — Images.
-> **Requirement:** sjurygg sends JPEG, PNG, WebP and GIF as they are. It converts HEIC, AVIF and TIFF to JPEG. It
-> applies the EXIF orientation.
+> **Requirement:** sjurygg sends JPEG, PNG and WebP as they are when they fit the screen of the device. It converts a
+> larger one to a JPEG that fits the screen, and a transparent area becomes black. It sends a GIF or an animated WebP as
+> it is. It converts HEIC, AVIF and TIFF to JPEG. It applies the EXIF orientation.
 > **Acceptance:** A portrait HEIC photo shows upright on the device.
 > **Tests:** `ut_med_030_images`, `ut_med_030_sniff`, `ut_med_030_parse_probe`, `b5_image_demuxers_are_known`,
-> `it_med_030_images`, `it_cst_022_fcast_receiver_shows_images`
+> `b5_image_demuxer_whitelist`, `it_med_030_images`, `it_med_030_large_images_fit_the_screen`,
+> `it_cst_023_fcast_receiver_shows_images`
 
 ## 8. HTTP server, network security and firewall
 
@@ -564,11 +591,12 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 
 > **REQ-WEB-020 (MUST)** — Home network only from a home-network page.
 > **Requirement:** `sjuryggd` allows a private address (REQ-WEB-011) only when the host of the page URL is a private
-> address too. A loopback and a link-local address stay refused. When the page is on a public host, a private address
-> is refused, also after a redirect.
+> address too. A loopback and a link-local address stay refused. `sjuryggd` also refuses an address of an interface
+> of this PC. An address in the subnet of an interface of this PC is private, also a global IPv6 or public IPv4
+> address. When the page is on a public host, a private address is refused, also after a redirect.
 > **Acceptance:** A page and a video on private addresses: the cast plays. A page on a public host with a video on a
 > private address: the cast fails. A public video that redirects to a private address: the cast fails.
-> **Tests:** `ut_web_020_private_needs_private_page`, `it_web_020_home_network_only_from_a_home_page`
+> **Tests:** `ut_web_020_private_needs_private_page`, `ut_web_020_classify_local_subnets`, `it_web_020_home_network_only_from_a_home_page`
 > **Rationale:** A hostile page could otherwise make the PC or the TV send a request to the router.
 
 ### 9.3 Cookies
@@ -697,9 +725,20 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > **Tests:** `ut_set_002_already_playing_default_ask`
 
 > **REQ-SET-003 (MUST)** — Image time.
-> **Requirement:** A setting with the values Manually and After N seconds. The default is After 8 seconds.
+> **Requirement:** A setting with the values Manually and After N seconds. N is 1 to 3600. The default is After 8
+> seconds. A new value applies to the next cast.
 > **Acceptance:** As stated.
-> **Tests:** `ut_set_003_image_advance_default_8_seconds`
+> **Tests:** `ut_set_003_image_advance_default_8_seconds`, `set_key_range_checks`
+
+> **REQ-SET-004 (MUST)** — Image transition.
+> **Requirement:** A setting selects the transition between two images of a slideshow (REQ-CST-023). The values are
+> None, Fade, Fade through black, Slide and Wipe. The default is Fade. A transition takes 1 second. With None, the
+> next image replaces the image at once. The setting has no effect with "Manually" of REQ-SET-003. A new value
+> applies to the next cast.
+> **Acceptance:** With Fade, a frame from the middle of the transition contains the two images. With None, each frame
+> contains only one image. The preferences window shows the five values. After a new install, it shows Fade.
+> **Tests:** `ut_set_004_image_transition_default_fade`, `ut_set_004_image_transition_key`, `ut_set_004_session_gets_the_transition`, `ut_set_004_transition_choices`, `it_set_001_qt_preferences`,
+> `ut_set_004_show_arguments`, `it_set_004_transitions`
 
 > **REQ-SET-010 (MUST)** — GNOME Settings, Apps.
 > **Requirement:** sjurygg shows in GNOME Settings › Apps with its permissions. The "Open" button there opens the

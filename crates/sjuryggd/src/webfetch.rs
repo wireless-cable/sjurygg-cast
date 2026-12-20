@@ -15,6 +15,7 @@ use hyper::body::Incoming;
 use hyper::header::{HOST, HeaderValue, LOCATION, RANGE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use sjurygg_core::device::{LocalNet, in_net};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -91,8 +92,40 @@ pub enum Class {
     Refused,
 }
 
-/// The class of `ip`. An IPv4-mapped, NAT64 or 6to4 IPv6 address has the class of its IPv4 address.
-pub fn classify(ip: IpAddr) -> Class {
+/// The addresses and subnets of all interfaces of this PC. A read error gives an empty list.
+pub fn local_nets() -> Vec<LocalNet> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) => (IpAddr::V4(a.ip), a.prefixlen),
+            if_addrs::IfAddr::V6(a) => (IpAddr::V6(a.ip), a.prefixlen),
+        })
+        .collect()
+}
+
+/// The class of `ip`. `local`: the addresses and subnets of the interfaces of this PC ([`local_nets`]).
+/// An address of this PC is refused, like loopback. An address in the subnet of an interface is private, also when
+/// it is a global address: on a dual-stack home network the router and the NAS have global IPv6 addresses.
+/// An IPv4-mapped, NAT64 or 6to4 IPv6 address has the class of its IPv4 address.
+pub fn classify(ip: IpAddr, local: &[LocalNet]) -> Class {
+    let base = classify_global(ip);
+    let ip = match ip {
+        IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    };
+    if base == Class::Refused || local.iter().any(|&(a, _)| a == ip) {
+        Class::Refused
+    } else if local.iter().any(|&n| n.1 > 0 && in_net(ip, n)) {
+        // A prefix of 0 is not a subnet: it would make each address private.
+        Class::Private
+    } else {
+        base
+    }
+}
+
+/// The class of `ip` from its value only.
+fn classify_global(ip: IpAddr) -> Class {
     match ip {
         IpAddr::V4(v4) => classify_v4(v4),
         IpAddr::V6(v6) => {
@@ -245,7 +278,8 @@ impl Fetcher {
         if let Some((_, c)) = self.fixed.iter().find(|(f, _)| *f == a) {
             return *c;
         }
-        classify(a.ip())
+        // Read for each address: the interfaces of the PC change (Wi-Fi, VPN, a new IPv6 prefix).
+        classify(a.ip(), &local_nets())
     }
 
     /// REQ-WEB-020: the page is on a home network when its host is a private IP address, written as an address.
@@ -519,7 +553,7 @@ pub(crate) mod tests {
     /// UT-WEB-011: the address classes, also for IPv4-mapped and other IPv6 forms of an IPv4 address.
     #[test]
     fn ut_web_011_classify() {
-        let c = |s: &str| classify(s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        let c = |s: &str| classify(s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), &[]);
         for s in [
             "127.0.0.1",
             "127.1.2.3",
@@ -567,6 +601,43 @@ pub(crate) mod tests {
             "2606:4700::1111",
             "::ffff:1.1.1.1",
         ] {
+            assert_eq!(c(s), Class::Public, "{s}");
+        }
+    }
+
+    /// UT-WEB-020: an address of this PC is refused, and an address in the subnet of an interface is private, also a
+    /// global IPv6 address and a public IPv4 address. Another global address stays public.
+    #[test]
+    fn ut_web_020_classify_local_subnets() {
+        let ip = |s: &str| s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let local = [
+            (ip("2a01:4f8:1:2::10"), 64),
+            (ip("81.2.69.10"), 24),
+            (ip("192.168.1.5"), 24),
+            (ip("2a01:4f8:9::1"), 0),
+        ];
+        let c = |s: &str| classify(ip(s), &local);
+        for s in [
+            "2a01:4f8:1:2::10",
+            "81.2.69.10",
+            "::ffff:81.2.69.10",
+            "192.168.1.5",
+            "2a01:4f8:9::1",
+            "127.0.0.1",
+            "fe80::1",
+        ] {
+            assert_eq!(c(s), Class::Refused, "{s}");
+        }
+        for s in [
+            "2a01:4f8:1:2::1",
+            "2a01:4f8:1:2:ffff:ffff:ffff:ffff",
+            "81.2.69.1",
+            "::ffff:81.2.69.1",
+            "192.168.1.1",
+        ] {
+            assert_eq!(c(s), Class::Private, "{s}");
+        }
+        for s in ["2a01:4f8:1:3::1", "2606:4700::1111", "81.2.70.1", "8.8.8.8"] {
             assert_eq!(c(s), Class::Public, "{s}");
         }
     }

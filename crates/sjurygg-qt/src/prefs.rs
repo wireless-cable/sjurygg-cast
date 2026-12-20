@@ -44,6 +44,7 @@ pub struct PrefsRust {
     pub(crate) already_playing: i32,
     pub(crate) images_manual: bool,
     pub(crate) image_seconds: i32,
+    pub(crate) image_transition: i32,
     pub(crate) cpu_only: bool,
     pub(crate) burn_in: bool,
     pub(crate) port: i32,
@@ -247,6 +248,7 @@ impl qobject::Prefs {
             } else {
                 v.image_seconds
             }));
+        self.as_mut().set_image_transition(int(v.image_transition));
         self.as_mut().set_cpu_only(v.cpu_only);
         self.as_mut().set_burn_in(v.burn_in);
         self.set_port(i32::from(v.port));
@@ -421,6 +423,13 @@ impl qobject::Prefs {
         self.as_mut().set_image_seconds(seconds);
         let v = model::image_advance(manual, f64::from(seconds));
         self.set(keys::IMAGE_ADVANCE, Variant::from(v));
+    }
+
+    pub fn change_image_transition(mut self: Pin<&mut Self>, index: i32) {
+        self.as_mut().set_image_transition(index);
+        // A negative index cannot come from the drop-down; it gives the default.
+        let t = model::image_transition(u32::try_from(index).unwrap_or(u32::MAX));
+        self.set(keys::IMAGE_TRANSITION, Variant::from(t));
     }
 
     pub fn change_gpu(mut self: Pin<&mut Self>, cpu_only: bool) {

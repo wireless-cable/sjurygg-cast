@@ -9,6 +9,8 @@ use sjurygg_dbus::zbus::OwnedVariant;
 
 /// The values of "TV already playing", in the order of the drop-down.
 pub const ALREADY_PLAYING: [&str; 3] = ["ask", "append", "replace"];
+/// The values of "Transition between images" (REQ-SET-004), in the order of the drop-down.
+pub const IMAGE_TRANSITIONS: [&str; 5] = ["none", "fade", "fade_black", "slide", "wipe"];
 /// The image time of a new "After N s" choice (REQ-SET-003).
 pub const IMAGE_SECONDS_DEFAULT: u32 = 8;
 /// The heights of the resolution drop-down. 0 is "No limit".
@@ -24,6 +26,8 @@ pub struct Values {
     pub already_playing: u32,
     /// 0 means "Manually".
     pub image_seconds: u32,
+    /// An index into [`IMAGE_TRANSITIONS`].
+    pub image_transition: u32,
     pub cpu_only: bool,
     pub burn_in: bool,
     pub port: u16,
@@ -35,6 +39,7 @@ impl Default for Values {
             open_window: false,
             already_playing: 0,
             image_seconds: IMAGE_SECONDS_DEFAULT,
+            image_transition: 1,
             cpu_only: false,
             burn_in: false,
             port: 47800,
@@ -63,6 +68,10 @@ impl Values {
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|n| *n <= keys::IMAGE_SECONDS_MAX)
                 .unwrap_or(d.image_seconds),
+            image_transition: string(keys::IMAGE_TRANSITION)
+                .and_then(|t| IMAGE_TRANSITIONS.iter().position(|x| *x == t))
+                .and_then(|i| u32::try_from(i).ok())
+                .unwrap_or(d.image_transition),
             cpu_only: string(keys::GPU).map_or(d.cpu_only, |g| g == "cpu_only"),
             burn_in: get(keys::BURN_IN)
                 .and_then(|v| bool::try_from(v).ok())
@@ -82,6 +91,15 @@ pub fn already_playing(i: u32) -> &'static str {
         .and_then(|i| ALREADY_PLAYING.get(i))
         .copied()
         .unwrap_or(ALREADY_PLAYING[0])
+}
+
+/// The `image_transition` value of drop-down position `i`.
+pub fn image_transition(i: u32) -> &'static str {
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| IMAGE_TRANSITIONS.get(i))
+        .copied()
+        .unwrap_or("fade")
 }
 
 /// The `image_advance` value: "Manually" (`manual`) is 0, else the seconds of the spin button in range.
@@ -194,6 +212,7 @@ mod tests {
             (keys::OPEN_WINDOW, Variant::from(true)),
             (keys::ALREADY_PLAYING, Variant::from("replace")),
             (keys::IMAGE_ADVANCE, Variant::from(0u32)),
+            (keys::IMAGE_TRANSITION, Variant::from("slide")),
             (keys::GPU, Variant::from("cpu_only")),
             (keys::BURN_IN, Variant::from(true)),
             (keys::PORT, Variant::from(48000u16)),
@@ -204,6 +223,7 @@ mod tests {
                 open_window: true,
                 already_playing: 2,
                 image_seconds: 0,
+                image_transition: 3,
                 cpu_only: true,
                 burn_in: true,
                 port: 48000,
@@ -214,6 +234,7 @@ mod tests {
             (keys::OPEN_WINDOW, Variant::from("yes")),
             (keys::ALREADY_PLAYING, Variant::from("maybe")),
             (keys::IMAGE_ADVANCE, Variant::from(99_999u32)),
+            (keys::IMAGE_TRANSITION, Variant::from("dissolve")),
             (keys::PORT, Variant::from(80u16)),
             (keys::BURN_IN, Variant::from(1u32)),
         ]));
@@ -231,6 +252,31 @@ mod tests {
         assert_eq!(image_advance(false, 0.0), 1);
         assert_eq!(image_advance(false, 1e9), keys::IMAGE_SECONDS_MAX);
         assert_eq!(image_advance(false, f64::NAN), 1);
+    }
+
+    /// REQ-SET-004: the daemon takes each name of the drop-down, and the window starts with the default of the daemon.
+    #[test]
+    fn ut_set_004_transition_choices() {
+        use sjurygg_dbus::{ImageTransition, image_transition_name, parse_image_transition};
+        let parsed = IMAGE_TRANSITIONS.map(parse_image_transition);
+        assert_eq!(
+            parsed,
+            [
+                Some(ImageTransition::None),
+                Some(ImageTransition::Fade),
+                Some(ImageTransition::FadeBlack),
+                Some(ImageTransition::Slide),
+                Some(ImageTransition::Wipe),
+            ]
+        );
+        let default = image_transition_name(ImageTransition::default());
+        assert_eq!(
+            image_transition(Values::default().image_transition),
+            default
+        );
+        assert_eq!(image_transition(0), "none");
+        assert_eq!(image_transition(4), "wipe");
+        assert_eq!(image_transition(7), default);
     }
 
     /// REQ-L10N-001: a refused value gets a text of the window with the range, not the English detail of the daemon.

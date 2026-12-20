@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use zbus::proxy;
 use zbus::{OwnedObjectPath, OwnedVariant, Type};
 
-pub use sjurygg_core::settings::{AlreadyPlaying as CastMode, Protocol};
+pub use sjurygg_core::settings::{AlreadyPlaying as CastMode, ImageTransition, Protocol};
 pub use zbus;
 
 #[cfg(test)]
@@ -168,6 +168,29 @@ pub fn parse_cast_mode(s: &str) -> Option<CastMode> {
         .find(|&m| cast_mode_name(m) == s)
 }
 
+/// The value of [`keys::IMAGE_TRANSITION`].
+pub fn image_transition_name(t: ImageTransition) -> &'static str {
+    match t {
+        ImageTransition::None => "none",
+        ImageTransition::Fade => "fade",
+        ImageTransition::FadeBlack => "fade_black",
+        ImageTransition::Slide => "slide",
+        ImageTransition::Wipe => "wipe",
+    }
+}
+
+pub fn parse_image_transition(s: &str) -> Option<ImageTransition> {
+    [
+        ImageTransition::None,
+        ImageTransition::Fade,
+        ImageTransition::FadeBlack,
+        ImageTransition::Slide,
+        ImageTransition::Wipe,
+    ]
+    .into_iter()
+    .find(|&t| image_transition_name(t) == s)
+}
+
 /// Keys of `GetSettings` and `SetSetting`. Manual devices change only through `AddDevice` and `RemoveDevice`.
 pub mod keys {
     /// `s`: `ask`, `append` or `replace` (REQ-SET-002).
@@ -175,6 +198,8 @@ pub mod keys {
     /// `u`: 0 means "Manually", else seconds from 1 to [`IMAGE_SECONDS_MAX`] (REQ-SET-003).
     pub const IMAGE_ADVANCE: &str = "image_advance";
     pub const IMAGE_SECONDS_MAX: u32 = 3600;
+    /// `s`: `none`, `fade`, `fade_black`, `slide` or `wipe` (REQ-SET-004).
+    pub const IMAGE_TRANSITION: &str = "image_transition";
     /// `q`: from [`PORT_MIN`] to 65535 (REQ-NET-005).
     pub const PORT: &str = "port";
     pub const PORT_MIN: u16 = 1024;

@@ -38,7 +38,7 @@ PROPS = {"Device": GLib.Variant("s", "cast:1"), "State": GLib.Variant("s", "play
          "Duration": GLib.Variant("d", 2580.0), "Item": GLib.Variant("s", "ep01.mkv"),
          "Queue": GLib.Variant("as", ["ep01.mkv", "ep02.mkv", "ep03.mkv"]),
          "TextTracks": GLib.Variant("a(ss)", [("3", "English"), ("4", "Deutsch")]), "Transcode": GLib.Variant("b", True)}
-SETTINGS = {"already_playing": GLib.Variant("s", "ask"), "image_advance": GLib.Variant("u", 8),
+SETTINGS = {"already_playing": GLib.Variant("s", "ask"), "image_advance": GLib.Variant("u", 8), "image_transition": GLib.Variant("s", "fade"),
             "port": GLib.Variant("q", 47800), "open_window": GLib.Variant("b", False),
             "gpu": GLib.Variant("s", "auto"), "burn_in": GLib.Variant("b", False)}
 LIMITS = {"cast:1": (1080, 0)}

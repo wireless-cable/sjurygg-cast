@@ -12,56 +12,55 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:394
+#: crates/sjurygg-dbus/src/lib.rs:437
 msgid "sjurygg cannot convert {title} for this TV. ffmpeg is not installed."
 msgstr "sjurygg kann {title} nicht für diesen Fernseher umwandeln. ffmpeg ist nicht installiert."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:402
+#: crates/sjurygg-dbus/src/lib.rs:445
 msgid "sjurygg cannot examine or convert {title}, because the sandbox of ffmpeg does not work ({reason}). sjurygg does not run ffmpeg without its sandbox. Install the bubblewrap package. On Ubuntu 24.04 and later, AppArmor can block bwrap. For the steps that permit it, see https://github.com/wireless-cable/sjurygg-cast#when-the-sandbox-of-ffmpeg-does-not-work"
 msgstr "Die Sandbox von ffmpeg funktioniert nicht ({reason}), deshalb kann sjurygg {title} nicht untersuchen oder umwandeln. sjurygg führt ffmpeg nicht ohne seine Sandbox aus. Installieren Sie das Paket bubblewrap. Unter Ubuntu 24.04 und neuer kann AppArmor bwrap blockieren. Die Schritte, mit denen Sie es erlauben, finden Sie unter https://github.com/wireless-cable/sjurygg-cast#when-the-sandbox-of-ffmpeg-does-not-work"
 
-#: crates/sjurygg-dbus/src/lib.rs:411 crates/sjurygg-dbus/src/lib.rs:424
+#: crates/sjurygg-dbus/src/lib.rs:454 crates/sjurygg-dbus/src/lib.rs:467
 msgid "sjurygg continues with the next item."
 msgstr "sjurygg macht mit dem nächsten Eintrag weiter."
 
-#: crates/sjurygg-dbus/src/lib.rs:413 crates/sjurygg-dbus/src/lib.rs:426
+#: crates/sjurygg-dbus/src/lib.rs:456 crates/sjurygg-dbus/src/lib.rs:469
 msgid "The queue is at its end."
 msgstr "Die Warteschlange ist zu Ende."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:416
+#: crates/sjurygg-dbus/src/lib.rs:459
 msgid "The TV refused {title} ({reason}). Probably the TV cannot play this format."
 msgstr "Der Fernseher hat {title} abgelehnt ({reason}). Wahrscheinlich kann der Fernseher dieses Format nicht abspielen."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:429
+#: crates/sjurygg-dbus/src/lib.rs:472
 msgid "{device} stopped {title} ({reason})."
 msgstr "{device} hat {title} angehalten ({reason})."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:436
+#: crates/sjurygg-dbus/src/lib.rs:479
 msgid "Connection to {device} lost after 3 tries ({reason}). Make sure that the TV is on, then cast again."
 msgstr "Die Verbindung zu {device} ist nach 3 Versuchen abgebrochen ({reason}). Prüfen Sie, ob der Fernseher eingeschaltet ist, und streamen Sie erneut."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:445
-#, fuzzy
+#: crates/sjurygg-dbus/src/lib.rs:488
 msgid "{device} cannot reach this PC. The TV did not fetch the file within 10 s. Probably a firewall blocks port {port}/tcp."
 msgstr "{device} erreicht diesen PC nicht. Der Fernseher hat die Datei nicht innerhalb von 10 s abgerufen. Wahrscheinlich blockiert eine Firewall den Port {port}/tcp."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:455
+#: crates/sjurygg-dbus/src/lib.rs:498
 msgid "{device} has a new key, and sjurygg does not trust it. Probably the TV app was installed again. To trust the new key, run {command}. Then add the device again from its link or QR code, and cast again. If you did not install the TV app again, another device on the network may pretend to be the TV: then do not remove the device."
 msgstr "{device} hat einen neuen Schlüssel, und sjurygg vertraut ihm nicht. Wahrscheinlich wurde die TV-App neu installiert. Um dem neuen Schlüssel zu vertrauen, führen Sie {command} aus. Fügen Sie das Gerät dann erneut über seinen Link oder QR-Code hinzu, und streamen Sie erneut. Wenn Sie die TV-App nicht neu installiert haben, gibt sich vielleicht ein anderes Gerät im Netzwerk als der Fernseher aus: Entfernen Sie das Gerät dann nicht."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:467
+#: crates/sjurygg-dbus/src/lib.rs:510
 msgid "sjurygg cannot connect to {device} ({reason}). Make sure that the TV is on, then cast again."
 msgstr "sjurygg kann keine Verbindung zu {device} herstellen ({reason}). Prüfen Sie, ob der Fernseher eingeschaltet ist, und streamen Sie erneut."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:476
+#: crates/sjurygg-dbus/src/lib.rs:519
 msgid "Error {code} ({reason}). Cast again. If the error stays, restart sjurygg."
 msgstr "Fehler {code} ({reason}). Streamen Sie erneut. Wenn der Fehler bleibt, starten Sie sjurygg neu."
 
@@ -102,15 +101,15 @@ msgstr "Suche läuft…"
 msgid "Connecting to {name}…"
 msgstr "Verbindung zu {name} wird hergestellt…"
 
-#: crates/sjurygg-gtk/src/main.rs:554 crates/sjurygg-qt/qml/PrefsWindow.qml:165
+#: crates/sjurygg-gtk/src/main.rs:560 crates/sjurygg-qt/qml/PrefsWindow.qml:176
 msgid "Try Again"
 msgstr "Erneut versuchen"
 
-#: crates/sjurygg-gtk/src/main.rs:571 crates/sjurygg-qt/qml/PrefsWindow.qml:366
+#: crates/sjurygg-gtk/src/main.rs:577 crates/sjurygg-qt/qml/PrefsWindow.qml:388
 msgid "Add device by address or QR…"
 msgstr "Gerät über Adresse oder QR-Code hinzufügen…"
 
-#: crates/sjurygg-gtk/src/main.rs:639 crates/sjurygg-qt/src/prefs.rs:401
+#: crates/sjurygg-gtk/src/main.rs:645 crates/sjurygg-qt/src/prefs.rs:403
 msgid "Device added"
 msgstr "Gerät hinzugefügt"
 
@@ -177,55 +176,45 @@ msgstr "Schließen"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:12
 #: crates/sjurygg-qt/qml/Main.qml:231
-#, fuzzy
 msgid "Open port…"
 msgstr "Port öffnen…"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:14 crates/sjurygg-qt/qml/Main.qml:72
-#, fuzzy
 msgid "Open the port"
 msgstr "Den Port öffnen"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:16 crates/sjurygg-qt/qml/Main.qml:98
-#, fuzzy
 msgid "Open Port"
 msgstr "Port öffnen"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:18
-#, fuzzy
 msgid "Opening the port…"
 msgstr "Port wird geöffnet…"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
 #: crates/sjurygg-ui-model/src/firewall.rs:70
-#, fuzzy
 msgid "The TV gets the file from this PC on port {port}/tcp. Open this port in the firewall of this PC with one of these commands, then cast again."
 msgstr "Der Fernseher holt die Datei über Port {port}/tcp von diesem PC. Öffnen Sie diesen Port in der Firewall dieses PCs mit einem dieser Befehle und streamen Sie dann erneut."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
 #: crates/sjurygg-ui-model/src/firewall.rs:78
-#, fuzzy
 msgid "\"Open Port\" opens port {port}/tcp in the firewalld zone \"{zone}\" permanently. It asks for your password."
 msgstr "„Port öffnen“ öffnet Port {port}/tcp dauerhaft in der firewalld-Zone „{zone}“. Dafür wird Ihr Passwort abgefragt."
 
 #: crates/sjurygg-ui-model/src/firewall.rs:96
-#, fuzzy
 msgid "To close the port again (firewalld):"
 msgstr "Um den Port wieder zu schließen (firewalld):"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:125
-#, fuzzy
 msgid "The port is still closed. Use the commands instead."
 msgstr "Der Port ist weiterhin geschlossen. Verwenden Sie stattdessen die Befehle."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
 #: crates/sjurygg-ui-model/src/firewall.rs:129
-#, fuzzy
 msgid "Port {port}/tcp is open. Cast again."
 msgstr "Port {port}/tcp ist offen. Streamen Sie erneut."
 
 #: crates/sjurygg-ui-model/src/firewall.rs:143
-#, fuzzy
 msgid "No answer from firewalld in 2 minutes. The port is probably still closed."
 msgstr "Keine Antwort von firewalld innerhalb von 2 Minuten. Der Port ist wahrscheinlich weiterhin geschlossen."
 
@@ -245,269 +234,265 @@ msgstr "Das Gerät ist nicht mehr erreichbar. Wählen Sie ein anderes Gerät."
 msgid "Not valid"
 msgstr "Ungültig"
 
-#: crates/sjurygg-ui-model/src/lib.rs:24
+#: crates/sjurygg-ui-model/src/lib.rs:26
 msgid "The device was found on the network."
 msgstr "Das Gerät wurde im Netzwerk gefunden."
 
-#: crates/sjurygg-ui-model/src/lib.rs:25
+#: crates/sjurygg-ui-model/src/lib.rs:27
 msgid "The settings file is not valid. Fix or remove it."
 msgstr "Die Einstellungsdatei ist ungültig. Korrigieren oder entfernen Sie sie."
 
-#: crates/sjurygg-ui-model/src/lib.rs:32
+#: crates/sjurygg-ui-model/src/lib.rs:34
 msgid "sjurygg does not answer. Start the sjurygg service, then try again."
 msgstr "sjurygg antwortet nicht. Starten Sie den sjurygg-Dienst und versuchen Sie es erneut."
 
-#: crates/sjurygg-ui-model/src/lib.rs:35
+#: crates/sjurygg-ui-model/src/lib.rs:37
 msgid "Nothing is casting"
 msgstr "Es wird nichts gestreamt"
 
-#: crates/sjurygg-ui-model/src/lib.rs:38
+#: crates/sjurygg-ui-model/src/lib.rs:40
 msgid "Cast files from the file manager, then they show here."
 msgstr "Streamen Sie Dateien aus der Dateiverwaltung, dann erscheinen sie hier."
 
-#: crates/sjurygg-ui-model/src/lib.rs:41
+#: crates/sjurygg-ui-model/src/lib.rs:43
 msgid "Converting for this TV"
 msgstr "Wird für diesen Fernseher umgewandelt"
 
-#: crates/sjurygg-ui-model/src/lib.rs:44 crates/sjurygg-qt/qml/Main.qml:223
+#: crates/sjurygg-ui-model/src/lib.rs:46 crates/sjurygg-qt/qml/Main.qml:223
 msgid "How to install ffmpeg"
 msgstr "So installieren Sie ffmpeg"
 
-#: crates/sjurygg-ui-model/src/lib.rs:47 crates/sjurygg-qt/qml/Main.qml:52
+#: crates/sjurygg-ui-model/src/lib.rs:49 crates/sjurygg-qt/qml/Main.qml:52
 msgid "Install ffmpeg"
 msgstr "ffmpeg installieren"
 
-#: crates/sjurygg-ui-model/src/lib.rs:50
+#: crates/sjurygg-ui-model/src/lib.rs:52
 msgid "sjurygg uses ffmpeg to convert files that the TV cannot play. Install the ffmpeg package of your system, then cast the file again. No restart of sjurygg is necessary."
 msgstr "sjurygg wandelt mit ffmpeg Dateien um, die der Fernseher nicht abspielen kann. Installieren Sie das ffmpeg-Paket Ihres Systems und streamen Sie die Datei erneut. Ein Neustart von sjurygg ist nicht nötig."
 
-#: crates/sjurygg-ui-model/src/lib.rs:57
+#: crates/sjurygg-ui-model/src/lib.rs:59
 msgid "Gentoo (USE x264 or vaapi):"
 msgstr "Gentoo (USE x264 oder vaapi):"
 
-#: crates/sjurygg-ui-model/src/lib.rs:58
+#: crates/sjurygg-ui-model/src/lib.rs:60
 msgid "Fedora (enable RPM Fusion first):"
 msgstr "Fedora (zuerst RPM Fusion aktivieren):"
 
-#: crates/sjurygg-ui-model/src/lib.rs:74
+#: crates/sjurygg-ui-model/src/lib.rs:76
 msgid "Details: https://github.com/wireless-cable/sjurygg-cast#how-to-install-ffmpeg"
 msgstr "Details: https://github.com/wireless-cable/sjurygg-cast#how-to-install-ffmpeg"
 
-#: crates/sjurygg-ui-model/src/lib.rs:152
+#: crates/sjurygg-ui-model/src/lib.rs:154
 msgid "Off"
 msgstr "Aus"
 
-#: crates/sjurygg-gtk/src/prefs.rs:145
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:185
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:146
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:196
 msgid "Open player window when casting"
 msgstr "Player-Fenster beim Streamen öffnen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:148
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:193
-#, fuzzy
-msgid "TV already playing"
-msgstr "Fernseher spielt bereits"
-
 #: crates/sjurygg-gtk/src/prefs.rs:149
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:194
-#, fuzzy
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:204
+msgid "TV already playing"
+msgstr "Fernseher spielt bereits ab"
+
+#: crates/sjurygg-gtk/src/prefs.rs:150
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
 msgid "Ask"
 msgstr "Nachfragen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:149
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:194
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:150
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
 msgid "Add to queue"
 msgstr "Zur Warteschlange hinzufügen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:149
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:194
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:150
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
 msgid "Replace"
 msgstr "Ersetzen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:152
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:202
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:153
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:213
 msgid "Images advance"
 msgstr "Bilder weiterschalten"
 
-#: crates/sjurygg-gtk/src/prefs.rs:153
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:203
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:154
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:214
 msgid "Manually"
 msgstr "Manuell"
 
-#: crates/sjurygg-gtk/src/prefs.rs:153
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:203
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:154
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:214
 msgid "After some seconds"
 msgstr "Zeitgesteuert"
 
-#: crates/sjurygg-gtk/src/prefs.rs:156
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:214
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:157
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:225
 msgid "Seconds per image"
 msgstr "Sekunden pro Bild"
 
-#: crates/sjurygg-gtk/src/prefs.rs:161
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:181
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:162
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:232
+msgid "Transition between images"
+msgstr "Übergang zwischen Bildern"
+
+#: crates/sjurygg-gtk/src/prefs.rs:164
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+msgid "None"
+msgstr "Keiner"
+
+#: crates/sjurygg-gtk/src/prefs.rs:165
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+msgid "Fade"
+msgstr "Überblenden"
+
+#: crates/sjurygg-gtk/src/prefs.rs:166
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+msgid "Fade through black"
+msgstr "Über Schwarz blenden"
+
+#: crates/sjurygg-gtk/src/prefs.rs:167
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+msgid "Slide"
+msgstr "Schieben"
+
+#: crates/sjurygg-gtk/src/prefs.rs:168
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+msgid "Wipe"
+msgstr "Wischen"
+
+#: crates/sjurygg-gtk/src/prefs.rs:172
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:192
 msgid "Playback"
 msgstr "Wiedergabe"
 
-#: crates/sjurygg-gtk/src/prefs.rs:168
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:226
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:180
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:248
 msgid "Use GPU"
 msgstr "GPU verwenden"
 
-#: crates/sjurygg-gtk/src/prefs.rs:168
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:227
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:180
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:249
 msgid "Automatic"
 msgstr "Automatisch"
 
-#: crates/sjurygg-gtk/src/prefs.rs:168
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:227
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:180
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:249
 msgid "CPU only"
 msgstr "Nur CPU"
 
-#: crates/sjurygg-gtk/src/prefs.rs:170
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:233
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:182
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:255
 msgid "Burn in picture subtitles"
 msgstr "Grafische Untertitel einbrennen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:173
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:220
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:185
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:242
 msgid "Conversion"
 msgstr "Umwandlung"
 
-#: crates/sjurygg-gtk/src/prefs.rs:179
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:240
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:191
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:262
 msgid "Devices"
 msgstr "Geräte"
 
-#: crates/sjurygg-gtk/src/prefs.rs:185
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:393
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:197
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:415
 msgid "Streaming port"
 msgstr "Streaming-Port"
 
-#: crates/sjurygg-gtk/src/prefs.rs:186
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:401
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:198
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:423
 msgid "The sjurygg service uses a new port after its next start."
 msgstr "Der sjurygg-Dienst verwendet einen neuen Port erst nach seinem nächsten Start."
 
-#: crates/sjurygg-gtk/src/prefs.rs:190
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:385
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:202
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:407
 msgid "Network"
 msgstr "Netzwerk"
 
-#: crates/sjurygg-gtk/src/prefs.rs:207 crates/sjurygg-qt/qml/PrefsWindow.qml:18
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:219 crates/sjurygg-qt/qml/PrefsWindow.qml:18
 msgid "Preferences"
 msgstr "Einstellungen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:534 crates/sjurygg-ui-model/src/prefs.rs:167
-#: crates/sjurygg-qt/src/prefs.rs:293
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:561 crates/sjurygg-ui-model/src/prefs.rs:185
+#: crates/sjurygg-qt/src/prefs.rs:295
 msgid "No limit"
 msgstr "Keine Begrenzung"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/prefs.rs:535 crates/sjurygg-qt/src/prefs.rs:294
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:562 crates/sjurygg-qt/src/prefs.rs:296
 msgid "{height}p"
 msgstr "{height}p"
 
-#: crates/sjurygg-gtk/src/prefs.rs:538
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:320
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:565
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:342
 msgid "Maximum resolution"
 msgstr "Maximale Auflösung"
 
-#: crates/sjurygg-gtk/src/prefs.rs:542
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:333
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:569
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:355
 msgid "Maximum bit rate"
 msgstr "Maximale Bitrate"
 
-#: crates/sjurygg-gtk/src/prefs.rs:543
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:334
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:338
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:570
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:356
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:360
 msgid "Mbit/s, 0 is no limit"
 msgstr "Mbit/s, 0 bedeutet keine Begrenzung"
 
-#: crates/sjurygg-gtk/src/prefs.rs:606 crates/sjurygg-gtk/src/prefs.rs:626
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:97
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:633 crates/sjurygg-gtk/src/prefs.rs:653
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:99
 msgid "Remove"
 msgstr "Entfernen"
 
-#: crates/sjurygg-gtk/src/prefs.rs:611
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:346
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:638
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:368
 msgid "Remove this device"
 msgstr "Dieses Gerät entfernen"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/prefs.rs:623 crates/sjurygg-qt/qml/PrefsWindow.qml:80
-#, fuzzy
+#: crates/sjurygg-gtk/src/prefs.rs:650 crates/sjurygg-qt/qml/PrefsWindow.qml:82
 msgid "Remove {name}?"
 msgstr "{name} entfernen?"
 
-#: crates/sjurygg-gtk/src/prefs.rs:624 crates/sjurygg-qt/qml/PrefsWindow.qml:86
+#: crates/sjurygg-gtk/src/prefs.rs:651 crates/sjurygg-qt/qml/PrefsWindow.qml:88
 msgid "To cast to it again, add it again by its address. If you added it from a link or QR code, add it again from the link or QR code."
 msgstr "Um wieder auf dieses Gerät zu streamen, fügen Sie es erneut über seine Adresse hinzu. Wenn Sie es über einen Link oder QR-Code hinzugefügt haben, fügen Sie es erneut über den Link oder QR-Code hinzu."
 
-#: crates/sjurygg-gtk/src/prefs.rs:626
+#: crates/sjurygg-gtk/src/prefs.rs:653
 #: crates/sjurygg-gtk/src/queue_dialog.rs:77
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:93
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:95
 #: crates/sjurygg-qt/qml/QueueWindow.qml:131
 msgid "Cancel"
 msgstr "Abbrechen"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-ui-model/src/prefs.rs:140
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:158
 msgid "The port must be between {min} and {max}."
 msgstr "Der Port muss zwischen {min} und {max} liegen."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-ui-model/src/prefs.rs:143
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:161
 msgid "The time per image must be between {min} and {max} seconds."
 msgstr "Die Zeit pro Bild muss zwischen {min} und {max} Sekunden liegen."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-ui-model/src/prefs.rs:147
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:165
 msgid "A limit must be between {low}p and {high}p, and between {min} and {max} Mbit/s."
 msgstr "Eine Begrenzung muss zwischen {low}p und {high}p und zwischen {min} und {max} Mbit/s liegen."
 
-#: crates/sjurygg-ui-model/src/prefs.rs:153
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:171
 msgid "sjurygg did not accept this value."
 msgstr "sjurygg hat diesen Wert nicht angenommen."
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-ui-model/src/prefs.rs:161
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:179
 msgid "max {height}p"
 msgstr "max. {height}p"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-ui-model/src/prefs.rs:164
-#, fuzzy
+#: crates/sjurygg-ui-model/src/prefs.rs:182
 msgid "max {rate} Mbit/s"
 msgstr "max. {rate} Mbit/s"
 
@@ -579,14 +564,14 @@ msgstr "{device} hat die Medienwiedergabe angehalten"
 
 #: crates/sjurygg-qt/qml/Main.qml:186
 msgid "Configure…"
-msgstr "Einrichten …"
+msgstr "Einrichten…"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
 #: crates/sjurygg-qt/qml/PrefsWindow.qml:30
 msgid "{label}:"
 msgstr "{label}:"
 
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:371
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:393
 msgid "Add"
 msgstr "Hinzufügen"
 

@@ -1,6 +1,6 @@
 //! Device registry: discovered and manual devices (ARCHITECTURE.md §3.1, REQ-DSC-003, REQ-DSC-010, REQ-DSC-011).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
 use sjurygg_core::device::{LocalNet, in_net, is_link_local, preferred_address, sanitize_name};
@@ -58,8 +58,8 @@ pub fn make_id(prefix: &str, raw: &str) -> String {
     format!("{prefix}:{}", sanitize_name(raw))
 }
 
-/// Most (device, fingerprint) pairs that the "new key" warning remembers.
-const MAX_WARNED: usize = 256;
+/// The "new key" warning comes at most once in this time for each manual device. The other ones log at debug.
+const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Most discovered devices in the registry: an mDNS flood from the LAN cannot fill the memory
 /// and the menus. Manual devices do not count. A home has far fewer.
@@ -68,8 +68,9 @@ pub const MAX_DISCOVERED: usize = 256;
 #[derive(Debug, Default)]
 pub struct Registry {
     devices: BTreeMap<String, Device>,
-    /// The (device, fingerprint) pairs that got the "new key" warning. A repeat logs at debug.
-    fp_warned: HashSet<(String, String)>,
+    /// The time of the last "new key" warning for each manual device ID. A LAN host can announce a new fingerprint
+    /// in each packet, so the warning is limited by time, not by fingerprint value.
+    fp_warned: HashMap<String, std::time::Instant>,
     /// Manual devices with a link or QR pin whose receiver announced another fingerprint in mDNS (REQ-DSC-011):
     /// probably the receiver has a new key. A cast that cannot connect then says so.
     key_changed: HashSet<String>,
@@ -100,14 +101,19 @@ impl Registry {
         self.key_changed.contains(id)
     }
 
-    /// Records the pair (device, fingerprint). Returns true when the pair is new, so the caller logs a warning.
-    fn first_fp_warning(&mut self, id: &str, fp: String) -> bool {
-        // ponytail: at MAX_WARNED pairs the set starts again, so a flood of fake values cannot use all the memory.
-        // Then a known pair can warn one more time.
-        if self.fp_warned.len() >= MAX_WARNED {
-            self.fp_warned.clear();
+    /// Returns true when the manual device `id` got no "new key" warning in the last [`WARN_EVERY`] before `now`,
+    /// and records `now`. Then the caller logs a warning; otherwise it logs at debug.
+    fn first_fp_warning(&mut self, id: &str, now: std::time::Instant) -> bool {
+        // The map has one entry for each manual device that announced another key: few, and set by the user.
+        if self
+            .fp_warned
+            .get(id)
+            .is_some_and(|&t| now.saturating_duration_since(t) < WARN_EVERY)
+        {
+            return false;
         }
-        self.fp_warned.insert((id.to_owned(), fp))
+        self.fp_warned.insert(id.to_owned(), now);
+        true
     }
 
     /// Adds or updates a discovered device. Its fingerprint is the `fp` of this announce: sjurygg does not store it
@@ -134,7 +140,7 @@ impl Registry {
                 // it. A host on the LAN can announce a false `fp` for the address: the mark changes only the text.
                 self.key_changed.insert(id.clone());
                 let text = new_fp_text(&id, fp, &pin);
-                if self.first_fp_warning(&id, fp.clone()) {
+                if self.first_fp_warning(&id, std::time::Instant::now()) {
                     tracing::warn!("{text}");
                 } else {
                     tracing::debug!("{text}");
@@ -200,6 +206,8 @@ impl Registry {
             fp(&self.devices).is_some() && fp(&self.devices) == fp(&old)
         });
         self.key_changed = marks;
+        let devices = &self.devices;
+        self.fp_warned.retain(|id, _| devices.contains_key(id));
     }
 }
 
@@ -611,28 +619,41 @@ pub(crate) mod tests {
         assert!(!r.key_changed(&id), "the device is gone");
     }
 
-    /// A receiver that announces a new fingerprint again and again (about 6 times each second in a
-    /// measurement) gives one warning for each fingerprint value. The repeats log at debug.
+    /// A receiver or a LAN host that announces a new fingerprint again and again (about 6 times each second in a
+    /// measurement) gives one warning for each manual device in each [`WARN_EVERY`], also with 100 different
+    /// fingerprint values. The other ones log at debug.
     #[test]
-    fn dsc_011_new_fingerprint_warns_once_per_value() {
+    fn dsc_011_new_fingerprint_warns_once_per_interval() {
         // The test counts the decision, not the log events: the tracing callsite cache is global, and parallel
         // tests that call upsert with no subscriber can make a scoped subscriber miss the warning.
         let ip = [IpAddr::from([172, 20, 0, 7])];
         let mut r = Registry::default();
         let id = link_pinned(&mut r, "aa");
-        r.upsert(discovered("fcast:TV", &ip, Some("bb")));
-        assert!(
-            r.fp_warned.contains(&(id.clone(), "bb".into())),
-            "upsert records bb"
-        );
-        let mut warns = 1;
-        for _ in 0..4 {
-            warns += usize::from(r.first_fp_warning(&id, "bb".into()));
+        r.upsert(discovered("fcast:TV", &ip, Some("f0")));
+        let first = r.fp_warned.get(&id).copied();
+        assert!(first.is_some(), "upsert records the warning");
+        for n in 1..100 {
+            r.upsert(discovered("fcast:TV", &ip, Some(&format!("f{n}"))));
+            assert!(r.key_changed(&id), "f{n} keeps the mark");
         }
-        assert_eq!(warns, 1, "one warning for bb");
-        warns += usize::from(r.first_fp_warning(&id, "cc".into()));
-        warns += usize::from(r.first_fp_warning(&id, "bb".into()));
-        assert_eq!(warns, 2, "one more for cc, none for bb again");
+        assert_eq!(r.fp_warned.get(&id).copied(), first, "no second warning");
+        assert_eq!(r.fp_warned.len(), 1, "one entry for the device");
+        let t0 = first.unwrap_or_else(std::time::Instant::now);
+        let ms = std::time::Duration::from_millis;
+        let warns: usize = (0..100)
+            .map(|n| usize::from(r.first_fp_warning(&id, t0 + ms(n * 500))))
+            .sum();
+        assert_eq!(
+            warns, 0,
+            "no warning in the first interval: the upserts used it"
+        );
+        assert!(
+            r.first_fp_warning(&id, t0 + WARN_EVERY),
+            "one after the interval"
+        );
+        assert!(!r.first_fp_warning(&id, t0 + WARN_EVERY + ms(1)));
+        r.set_manual(&[]);
+        assert!(r.fp_warned.is_empty(), "the device is gone");
     }
 
     /// The warning names the first 8 characters of the new fingerprint and of the pin.
