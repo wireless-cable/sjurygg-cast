@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "castv2"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fake-cast",
  "google-cast-protocol",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "fake-cast"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "castv2",
  "prost",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "clap",
  "futures-util",
@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-dbus"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-gtk"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "futures-util",
  "gettext-rs",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-qt"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-ui-model"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "futures-util",
  "sjurygg-dbus",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "sjurygg-win"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "sjuryggd"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "axum",
  "castv2",

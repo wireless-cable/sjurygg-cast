@@ -1099,7 +1099,8 @@ fn deleted(exe: &std::path::Path) -> bool {
 }
 
 /// Returns when no session ran and no method call came in for `limit`. A client holds the daemon with its calls: a
-/// cast, a command, a `GetAll` of the player window. The next call starts the daemon again (REQ-ARC-002).
+/// cast, a command, a `GetAll` of the player window. The next call starts the daemon again (REQ-ARC-002). A call that
+/// the daemon sends to itself does not count: a LAN host can cause one with each mDNS announce (B3).
 /// ponytail: a client that only listens to signals does not hold the daemon. An open player window shows "does not
 /// answer" until a call starts the daemon again. Upgrade: count the clients with a match rule on our name
 /// (`NameOwnerChanged` of each caller), or add a `Hold` method.
@@ -1120,8 +1121,22 @@ where
     // A running session is checked at this step, so the exit comes at most one step late.
     let mut step = tokio::time::interval(limit / 60);
     let mut since = Instant::now();
+    // The Dolphin menu calls `ListDevices` over the bus after each device change. The bus gives a call its sender; a
+    // peer connection has no names, and the daemon does not call itself there.
+    let own: Vec<_> = shared
+        .peers
+        .all()
+        .iter()
+        .filter_map(|c| c.unique_name().cloned())
+        .collect();
     let call = |m: zbus::Result<zbus::Message>| {
-        m.is_ok_and(|m| m.message_type() == zbus::message::Type::MethodCall)
+        m.is_ok_and(|m| {
+            m.message_type() == zbus::message::Type::MethodCall
+                && !m
+                    .header()
+                    .sender()
+                    .is_some_and(|s| own.iter().any(|o| o.as_str() == s.as_str()))
+        })
     };
     loop {
         tokio::select! {
@@ -1649,6 +1664,32 @@ pub(crate) mod it {
         Ok(())
     }
 
+    /// REQ-ARC-003: a call that the daemon sends to its own bus name (the Dolphin menu reads the list after each
+    /// `DevicesChanged`) does not hold it, so mDNS announces cannot keep it up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_arc_003_own_calls_do_not_hold_the_daemon() -> R {
+        let (tx, _rx) = mpsc::channel(1);
+        let f = start(tx).await?;
+        let limit = Duration::from_millis(600);
+        let calls = zbus::MessageStream::from(&f._daemon);
+        let own = Daemon1Proxy::new(&f._daemon).await?;
+        own.list_devices().await?;
+        let idle = idle_exit(calls, f.shared.clone(), limit, || false);
+        let call = async {
+            loop {
+                if let Err(e) = own.list_devices().await {
+                    return e;
+                }
+                tokio::time::sleep(limit / 20).await;
+            }
+        };
+        tokio::select! {
+            end = timeout(WAIT, idle) => assert_eq!(end?, IdleEnd::Limit),
+            e = call => return Err(e.into()),
+        }
+        Ok(())
+    }
+
     /// restartd: after an update replaced the program file, the daemon exits at the next step without a session, not
     /// after the limit. A session holds it.
     #[tokio::test(flavor = "multi_thread")]
@@ -1749,6 +1790,7 @@ pub(crate) mod it {
             port: Some(8009),
             fingerprint: None,
             manual: false,
+            instance: None,
         });
         assert!(matches!(
             p.remove_device("cast:abc").await,
@@ -1804,7 +1846,12 @@ pub(crate) mod it {
             "same pin"
         );
         // An unpinned twin of the pinned endpoint is refused. Cast on another port is not a twin.
-        for twin in ["fcast://172.20.0.7", "172.20.0.7", "172.20.0.7:46899"] {
+        for twin in [
+            "fcast://172.20.0.7",
+            "172.20.0.7",
+            "172.20.0.7:46899",
+            "::ffff:172.20.0.7",
+        ] {
             let r = p.add_device(twin).await;
             assert!(
                 matches!(r, Err(sjurygg_dbus::Error::InvalidArgument(_))),
@@ -1944,6 +1991,7 @@ pub(crate) mod it {
                 port: Some(46899),
                 fingerprint: fp.map(Into::into),
                 manual: false,
+                instance: None,
             });
             assert!(matches!(
                 p.remove_device("fcast:TV").await,
@@ -1996,6 +2044,7 @@ pub(crate) mod it {
                 port: Some(46899),
                 fingerprint: Some(FP2.into()),
                 manual: false,
+                instance: None,
             });
         };
         let marked = || lock(&f.shared.registry).key_changed(&id);

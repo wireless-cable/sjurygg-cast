@@ -145,6 +145,12 @@ pub fn read_playlist(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// True for a regular file. ffmpeg can write the HLS folder (B5), so a link is never followed: its target is outside the
+/// sandbox, and the answer would tell whether it is there.
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
 /// The tags that the hls muxer of ffmpeg writes with the options of [`args`].
 const LIVE_TAGS: [&str; 10] = [
     "#EXTM3U",
@@ -261,7 +267,7 @@ impl Vod {
         if k >= self.segments {
             return Wait::Missing;
         }
-        if self.path(k).exists() {
+        if is_file(&self.path(k)) {
             return Wait::Ready;
         }
         let Ok(_slot) = self.waiting.clone().try_acquire_owned() else {
@@ -270,7 +276,7 @@ impl Vod {
         let end = tokio::time::Instant::now() + HOLD;
         let mut asked = false;
         while tokio::time::Instant::now() < end {
-            if self.path(k).exists() {
+            if is_file(&self.path(k)) {
                 return Wait::Ready;
             }
             let first = self.first.load(SeqCst);
@@ -1015,7 +1021,7 @@ pub struct Hls {
     // if that shows up.
     child: Child,
     feeding: Feeding,
-    dir: tempfile::TempDir,
+    dir: Folder,
     /// A VOD transcode: the shared state and what a restart needs.
     vod: Option<(Arc<Vod>, Respawn, tokio::sync::mpsc::Receiver<u32>)>,
     /// The ffmpeg in `child` runs.
@@ -1024,10 +1030,14 @@ pub struct Hls {
     ended: bool,
     /// `true` when ffmpeg wrote "Cannot allocate memory".
     enomem: tokio::task::JoinHandle<bool>,
-    /// A playlist older than this is a hung ffmpeg.
+    /// An ffmpeg without a new segment for this time hangs.
     pub(crate) stall: Duration,
-    /// The start of the running ffmpeg. The stall check counts from it, so that a restart has the full time.
-    since: tokio::time::Instant,
+    /// The newest segment that a check saw, and when it was new. A restart sets it back, so that the new run has the
+    /// full time.
+    progress: (Option<u32>, tokio::time::Instant),
+    /// The last check of the folder. The session drops [`Hls::ended`] at each other event, once per
+    /// second while an item plays, so the time to the next check cannot start in it.
+    checked: tokio::time::Instant,
 }
 
 /// What a run of ffmpeg needs: the arguments of [`start`] or [`start_show`]. A VOD transcode starts it again at other
@@ -1058,43 +1068,43 @@ impl Respawn {
     /// [`Hls::ended`].
     fn spawn(&self, dir: &Path, k: Option<u32>) -> Result<(Child, Feeding), TranscodeError> {
         let start = k.map_or(self.start, |k| f64::from(k * SEGMENT));
-        let mut cmd = planner::command(&self.ffmpeg, planner::Job::Transcode(dir))
-            .map_err(TranscodeError::from_spawn)?;
+        let job = planner::Job::Transcode(dir);
+        let mut cmd = match &self.input {
+            Input::File(file, ..) => planner::command_on(&self.ffmpeg, job, file),
+            Input::Show(_) => planner::command(&self.ffmpeg, job).map(|mut c| {
+                c.stdin(Stdio::piped());
+                c
+            }),
+        }
+        .map_err(TranscodeError::from_spawn)?;
         let vod = k.zip(self.segments);
-        let (args, stdin) = match &self.input {
-            Input::File(file, demuxer, burn) => (
-                args(
-                    &self.enc,
-                    demuxer,
-                    &self.out,
-                    start,
-                    *burn,
-                    self.duration,
-                    dir,
-                    vod,
-                ),
-                Stdio::from(crate::platform::tool_input(file)?),
+        let args = match &self.input {
+            Input::File(_, demuxer, burn) => args(
+                &self.enc,
+                demuxer,
+                &self.out,
+                start,
+                *burn,
+                self.duration,
+                dir,
+                vod,
             ),
-            Input::Show(f) => (
-                show_args(
-                    &self.enc,
-                    &f.show,
-                    f.size,
-                    self.out.video_bitrate,
-                    vod.unwrap_or((0, 1)),
-                    dir,
-                    show_audio(),
-                ),
-                Stdio::piped(),
+            Input::Show(f) => show_args(
+                &self.enc,
+                &f.show,
+                f.size,
+                self.out.video_bitrate,
+                vod.unwrap_or((0, 1)),
+                dir,
+                show_audio(),
             ),
         };
         cmd.args(args)
-            .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = planner::spawn_confined(&mut cmd, planner::Job::Transcode(dir))
-            .map_err(TranscodeError::from_spawn)?;
+        let mut child =
+            planner::spawn_confined(&mut cmd, job).map_err(TranscodeError::from_spawn)?;
         let mut feeding = Feeding::new();
         if let (Input::Show(f), Some(pipe)) = (&self.input, child.stdin.take()) {
             let (f, at) = (f.clone(), k.unwrap_or(0) * SEGMENT);
@@ -1108,10 +1118,49 @@ impl Respawn {
     }
 }
 
-/// The playlist changes at each segment (4 s), also in a pause: `-readrate` does not stop.
+/// The folder changes at each segment (4 s) or more often, also in a pause: `-readrate` does not stop.
 const STALL: Duration = Duration::from_secs(90);
-/// How often [`Hls::ended`] checks the playlist.
+/// How often [`Hls::ended`] checks the folder.
 const WATCH: Duration = Duration::from_secs(5);
+/// The most bytes in a transcode folder (B5): `prlimit --fsize` limits only each file. The same number as that limit,
+/// so a normal cast that fits in it has no file that comes near it. The folder never holds the whole film, only
+/// `LIST_SIZE + 2` segments. An encoded video has at most 8 Mb/s: about 70 MB. A copied video has the bit rate and the
+/// key frames of the source: a film at 40 Mb/s with a key frame each 10 s needs 850 MB, and a camera file at 150 Mb/s
+/// with segments of 6 s needs 1.9 GB.
+/// ponytail: a small tmpfs (10 % of the memory) can be full below this limit. A limit from its free space needs
+/// `statvfs`, which std does not have. Not counted: a file that the tool deleted and still holds open, and what it
+/// writes between two checks.
+const MAX_FOLDER: u64 = 2 << 30;
+/// Each file counts for this much more, so that the number of files has a limit too.
+const FILE_COST: u64 = 1 << 20;
+
+/// The newest segment in the transcode folder `dir`: it changes while ffmpeg works. No file time tells this: the clock
+/// can step, and the PC can suspend.
+/// `None` when the folder holds more than [`MAX_FOLDER`], or something that ffmpeg never makes and that hides data: a
+/// folder in it. A read error counts as over the limit too: the tool can take the permissions of its folder, and an
+/// unknown size is not a small one. Only a file that is gone is no error: ffmpeg deletes old segments.
+fn scan(dir: &Path) -> Option<Option<u32>> {
+    let (mut newest, mut sum) = (None, 0u64);
+    for f in std::fs::read_dir(dir).ok()? {
+        let f = f.ok()?;
+        newest = newest.max(f.file_name().to_str().and_then(segment_index));
+        // `DirEntry::metadata` does not follow a link.
+        match f.metadata() {
+            Ok(m) if m.is_dir() => return None,
+            Ok(m) => sum = sum.saturating_add(m.len()).saturating_add(FILE_COST),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        if sum > MAX_FOLDER {
+            return None;
+        }
+    }
+    Some(newest)
+}
+
+/// The log line when [`scan`] gives `None`.
+const OVER_LIMIT: &str =
+    "the transcode folder is too large, has a folder in it or cannot be read: the item failed";
 /// The text of an allocation that failed. ffmpeg can exit with 0 after it.
 const ENOMEM: &[u8] = b"Cannot allocate memory";
 
@@ -1138,8 +1187,8 @@ impl Hls {
     /// Waits until ffmpeg ends, and gives `true` for a success. It gives the exit once: later calls wait for ever. A
     /// VOD transcode gives each success, and a later call restarts ffmpeg when a request asks for it.
     /// Cancel safe.
-    /// A playlist that does not change for [`STALL`] is a hung ffmpeg: it is killed, and the item fails. An exit 0
-    /// after "Cannot allocate memory" is a failure too.
+    /// An ffmpeg without a new segment for [`STALL`] hangs: it is killed, and the item fails. So does the item with a
+    /// folder over [`MAX_FOLDER`]. An exit 0 after "Cannot allocate memory" is a failure too.
     pub async fn ended(&mut self) -> bool {
         if self.ended {
             return std::future::pending().await;
@@ -1152,15 +1201,13 @@ impl Hls {
             running,
             enomem,
             stall,
-            since,
+            progress,
+            checked,
             ..
         } = self;
         let stall = *stall;
-        // VOD: ffmpeg writes its own playlist under another name. A run that ends with success leaves the item open:
-        // a later request can restart ffmpeg at a segment that is not there.
-        let playlist = dir
-            .path()
-            .join(if vod.is_some() { FF_PLAYLIST } else { PLAYLIST });
+        // VOD: a run that ends with success leaves the item open: a later request can restart ffmpeg at a segment that
+        // is not there.
         let mut oom = false;
         let ok = loop {
             tokio::select! {
@@ -1169,7 +1216,12 @@ impl Hls {
                     oom = tokio::time::timeout(Duration::from_secs(2), &mut *enomem)
                         .await
                         .is_ok_and(|r| r.unwrap_or(false));
-                    let ok = st.is_ok_and(|s| s.success()) && !oom;
+                    // The run can fill the folder and end before the next check.
+                    let fits = scan(dir.path()).is_some();
+                    if !fits {
+                        tracing::warn!("{OVER_LIMIT}");
+                    }
+                    let ok = st.is_ok_and(|s| s.success()) && !oom && fits;
                     // VOD: the success goes to the caller once, and the item stays open. The next call waits for a
                     // restart (a later request can need a segment that is not there).
                     if let Some((v, ..)) = vod.as_ref().filter(|_| ok) {
@@ -1189,7 +1241,7 @@ impl Hls {
                     // No await in this branch: the session drops this future at each other event (cancel safe). The
                     // old ffmpeg gets SIGKILL now, and tokio reaps it when `child` is replaced (`kill_on_drop`).
                     let _ = child.start_kill();
-                    *since = tokio::time::Instant::now();
+                    *progress = (None, tokio::time::Instant::now());
                     // The new run is known before its folder is empty, so that a waiting request does not
                     // see the end of the old run and an empty folder (404).
                     v.first.store(k, std::sync::atomic::Ordering::SeqCst);
@@ -1217,14 +1269,18 @@ impl Hls {
                         }
                     }
                 }
-                () = tokio::time::sleep(WATCH.min(stall)), if *running => {
-                    // After a restart the age counts from the restart.
-                    let age = std::fs::metadata(&playlist)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok());
-                    if age.is_none_or(|a| a > stall) && since.elapsed() > stall {
-                        tracing::warn!("ffmpeg wrote no segment for {} s: stopped", stall.as_secs());
+                () = tokio::time::sleep_until(*checked + WATCH.min(stall)), if *running => {
+                    *checked = tokio::time::Instant::now();
+                    let Some(now) = scan(dir.path()) else {
+                        tracing::warn!("{OVER_LIMIT}");
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        break false;
+                    };
+                    if now != progress.0 {
+                        *progress = (now, *checked);
+                    } else if progress.1.elapsed() > stall {
+                        tracing::warn!("ffmpeg wrote nothing for {} s: stopped", stall.as_secs());
                         let _ = child.start_kill();
                         let _ = child.wait().await;
                         break false;
@@ -1301,8 +1357,16 @@ pub fn remove_stale(runtime: &Path) -> usize {
             .is_some_and(|n| n.starts_with(FOLDER_PREFIX))
             && e.file_type().is_ok_and(|t| t.is_dir())
             && e.metadata().is_ok_and(owned);
-        if stale && std::fs::remove_dir_all(e.path()).is_ok() {
-            n += 1;
+        if !stale {
+            continue;
+        }
+        #[cfg(unix)]
+        let removed = remove_folder(&e.path());
+        #[cfg(windows)]
+        let removed = std::fs::remove_dir_all(e.path());
+        match removed {
+            Ok(()) => n += 1,
+            Err(e) => tracing::warn!("a stale transcode folder was not deleted: {e}"),
         }
     }
     n
@@ -1361,8 +1425,80 @@ pub async fn start(
     launch(dir, respawn, vod).await
 }
 
+/// The folder of a transcode. Dropping it deletes it, also when ffmpeg took the permissions of folders in it (B5).
+struct Folder(tempfile::TempDir);
+
+impl Folder {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // An ffmpeg that is not dead yet can change the folder during the first delete.
+        if remove_folder(self.path()).is_err()
+            && let Err(e) = std::fs::remove_dir_all(self.path())
+            && self.path().symlink_metadata().is_ok()
+        {
+            tracing::warn!("the transcode folder was not deleted: {e}");
+        }
+    }
+}
+
+/// Opens the folder `path`, never through a link as its last part, and gives the user all permissions on it. `O_PATH`
+/// needs no permission on the folder itself.
+#[cfg(unix)]
+fn unlock(path: &Path) -> std::io::Result<(File, PathBuf)> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    let at = crate::platform::fd_path(&f).unwrap_or_default();
+    std::fs::set_permissions(&at, PermissionsExt::from_mode(0o700))?;
+    Ok((f, at))
+}
+
+/// Deletes the folder `top`, which a compromised ffmpeg could write (B5): folders in it can have no permissions and any
+/// depth. `remove_dir_all` fails for both. So this moves each deeper folder up into `top`, and needs no recursion. Each
+/// path goes through an open folder (`/proc/self/fd/<n>`), so a folder that becomes a link leads nowhere.
+#[cfg(unix)]
+fn remove_folder(top: &Path) -> std::io::Result<()> {
+    let (_top, at) = unlock(top)?;
+    let mut n = 0u64;
+    loop {
+        let mut empty = true;
+        for e in std::fs::read_dir(&at)? {
+            empty = false;
+            let e = e?.path();
+            if std::fs::remove_file(&e).is_ok() {
+                continue;
+            }
+            let (_sub, sub) = unlock(&e)?;
+            for c in std::fs::read_dir(&sub)? {
+                let c = c?.path();
+                if std::fs::remove_file(&c).is_ok() {
+                    continue;
+                }
+                // The move of a folder needs the write permission on it.
+                unlock(&c)?;
+                while at.join(n.to_string()).symlink_metadata().is_ok() {
+                    n += 1;
+                }
+                std::fs::rename(&c, at.join(n.to_string()))?;
+            }
+            std::fs::remove_dir(&e)?;
+        }
+        if empty {
+            return std::fs::remove_dir(top);
+        }
+    }
+}
+
 /// The new folder of a transcode, mode 0700, under `$XDG_RUNTIME_DIR`.
-fn folder() -> Result<tempfile::TempDir, TranscodeError> {
+fn folder() -> Result<Folder, TranscodeError> {
     let runtime = runtime_dir().ok_or(TranscodeError::NoRuntimeDir)?;
     #[cfg(windows)]
     std::fs::create_dir_all(&runtime)?;
@@ -1372,7 +1508,7 @@ fn folder() -> Result<tempfile::TempDir, TranscodeError> {
     // user-only access list.
     #[cfg(unix)]
     b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    Ok(b.tempdir_in(runtime)?)
+    Ok(Folder(b.tempdir_in(runtime)?))
 }
 
 /// Starts the slideshow from `start` seconds on, and returns when the first segment is ready (REQ-CST-023): a VOD
@@ -1448,7 +1584,7 @@ pub async fn start_show(
 /// Starts ffmpeg in `dir` and returns when the first segment is ready. `vod`: the segment count, the first segment and
 /// the playlist of the daemon.
 async fn launch(
-    dir: tempfile::TempDir,
+    dir: Folder,
     respawn: Respawn,
     vod: Option<(u32, u32, String)>,
 ) -> Result<Hls, TranscodeError> {
@@ -1464,16 +1600,19 @@ async fn launch(
     let begin = tokio::time::Instant::now();
     let ready = async {
         loop {
-            if playlist.exists()
+            if is_file(&playlist)
                 && (!whole
                     || begin.elapsed() >= ENDLIST_WAIT
                     || read_playlist(&playlist).is_ok_and(|p| p.contains("#EXT-X-ENDLIST")))
             {
                 return Ok(());
             }
+            if scan(dir.path()).is_none() {
+                return Err(TranscodeError::Failed);
+            }
             if let Some(st) = child.try_wait()? {
                 // A short file can end before the first check.
-                return if st.success() && playlist.exists() {
+                return if st.success() && is_file(&playlist) {
                     Ok(())
                 } else {
                     Err(TranscodeError::Failed)
@@ -1515,7 +1654,8 @@ async fn launch(
         ended: false,
         enomem,
         stall: STALL,
-        since: tokio::time::Instant::now(),
+        progress: (None, tokio::time::Instant::now()),
+        checked: tokio::time::Instant::now(),
     })
 }
 
@@ -1939,6 +2079,30 @@ pub(crate) mod tests {
         assert_eq!(v.wait_for(3).await, Wait::Missing);
     }
 
+    /// B5: ffmpeg can put a link or a folder at the name of a segment. A request then gets the same answer for each
+    /// link target, there or not: the segment is not ready, and ffmpeg restarts there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn b5_segment_link_tells_nothing_about_its_target() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = tempfile::NamedTempFile::new()?;
+        let (v, mut rx) = vod(dir.path(), 12);
+        std::os::unix::fs::symlink(target.path(), dir.path().join("s1.ts"))?;
+        std::os::unix::fs::symlink(dir.path().join("none"), dir.path().join("s2.ts"))?;
+        std::fs::create_dir(dir.path().join("s3.ts"))?;
+        for k in 1..=3 {
+            let w = tokio::spawn({
+                let v = v.clone();
+                async move { v.wait_for(k).await }
+            });
+            let asked = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+            assert_eq!(asked.ok().flatten(), Some(k), "s{k}: no restart");
+            assert!(!w.is_finished(), "s{k} is ready");
+            w.abort();
+        }
+        Ok(())
+    }
+
     /// A slow encoder at the start: s2 while ffmpeg writes s0 waits (no restart). After 3 segments of the run, newest + 2
     /// restarts.
     #[tokio::test]
@@ -2111,6 +2275,68 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A tree as a compromised ffmpeg can leave it in `top`: folders without permissions, deep folders, a folder with
+    /// the first name that the removal uses, and a link to `outside`.
+    #[cfg(unix)]
+    fn hostile_tree(top: &Path, outside: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = |p: &Path| std::fs::set_permissions(p, PermissionsExt::from_mode(0o000));
+        std::fs::create_dir_all(top.join("0/a"))?;
+        std::fs::write(top.join("0/a/f"), "x")?;
+        std::fs::create_dir_all(top.join("sub/in"))?;
+        std::fs::write(top.join("sub/in/f"), "x")?;
+        std::os::unix::fs::symlink(outside, top.join("link"))?;
+        std::os::unix::fs::symlink(outside, top.join("sub/link"))?;
+        std::fs::create_dir_all(top.join("d/".repeat(1500)))?;
+        for p in ["0/a", "sub/in", "sub"] {
+            locked(&top.join(p))?;
+        }
+        locked(top)
+    }
+
+    /// B5: a transcode folder goes also when ffmpeg took the permissions of its folders. A link target stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn b5_locked_folders_are_removed() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("keep"), "x")?;
+        std::fs::set_permissions(outside.path(), PermissionsExt::from_mode(0o500))?;
+        let runtime = tempfile::tempdir()?;
+        let old = runtime.path().join("sjurygg-old");
+        std::fs::create_dir(&old)?;
+        hostile_tree(&old, outside.path())?;
+        assert_eq!(remove_stale(runtime.path()), 1);
+        assert!(old.symlink_metadata().is_err(), "the old folder is there");
+        // The end of an item.
+        let dir = folder().map_err(std::io::Error::other)?;
+        let path = dir.path().to_owned();
+        hostile_tree(&path, outside.path())?;
+        drop(dir);
+        assert!(path.symlink_metadata().is_err(), "the folder is there");
+        let mode = std::fs::metadata(outside.path())?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o500, "the mode of the link target changed");
+        assert!(outside.path().join("keep").exists());
+        Ok(())
+    }
+
+    /// A transcode folder that is still there after its deletion gives a warning.
+    #[cfg(all(unix, feature = "it"))]
+    #[test]
+    fn folder_that_stays_is_a_warning() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let logs = crate::sessions::it::logs();
+        let parent = tempfile::tempdir()?;
+        let mode = |m| std::fs::set_permissions(parent.path(), PermissionsExt::from_mode(m));
+        let dir = Folder(tempfile::tempdir_in(parent.path())?);
+        mode(0o500)?;
+        drop(dir);
+        mode(0o700)?;
+        let l = logs.own();
+        assert!(l.contains("the transcode folder was not deleted"), "{l}");
+        Ok(())
+    }
+
     /// `-copypriorss:a 0` (before `-f`) only for copied audio, an encoded video and a start.
     #[test]
     fn ut_med_011_copied_audio_drops_what_is_before_the_start() {
@@ -2242,6 +2468,27 @@ pub(crate) mod it {
 
     fn err(e: impl std::fmt::Display) -> io::Error {
         io::Error::other(e.to_string())
+    }
+
+    /// Writes the program `path`, or replaces it with a new file. A child process writes it: this process never has it
+    /// open for writing. Otherwise the child that another test thread forks at that time holds the descriptor until its
+    /// exec, and a start of the program fails with ETXTBSY ("Text file busy").
+    pub(crate) fn script(path: &Path, text: &str) -> io::Result<()> {
+        use std::io::Write;
+        let mut sh = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"cat >"$0.new" && chmod 755 "$0.new" && mv "$0.new" "$0""#,
+            ])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = sh.stdin.take() {
+            stdin.write_all(text.as_bytes())?;
+        }
+        let ok = sh.wait()?.success();
+        ok.then_some(())
+            .ok_or_else(|| err("sh could not write the script"))
     }
 
     /// Makes a test file with ffmpeg. `video` holds the codec arguments.
@@ -2682,8 +2929,9 @@ pub(crate) mod it {
         Ok(())
     }
 
-    /// A feeder for pictures of 64 × 36 with an ffmpeg that never ends on a JPEG, and 1 s for each picture.
+    /// A feeder for pictures of 64 × 36 with the ffmpeg `hang`, and 1 s for each picture.
     fn slow_feeder(
+        hang: &Path,
         pictures: Vec<PathBuf>,
         (first, next): (u64, u64),
     ) -> (
@@ -2692,7 +2940,7 @@ pub(crate) mod it {
     ) {
         let (errors, failed) = tokio::sync::mpsc::unbounded_channel();
         let mut tools = Tools::new(Gpu::CpuOnly);
-        tools.ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/hang-jpeg.sh");
+        tools.ffmpeg = hang.to_owned();
         let feeder = Feeder {
             show: Show {
                 pictures,
@@ -2709,26 +2957,77 @@ pub(crate) mod it {
         (Arc::new(feeder), failed)
     }
 
+    /// `testdata/hang-jpeg.sh` in `dir`: a path that no other test uses.
+    fn hang_ffmpeg(dir: &Path) -> io::Result<PathBuf> {
+        let path = dir.join("hang-ffmpeg");
+        script(&path, include_str!("../testdata/hang-jpeg.sh"))?;
+        Ok(path)
+    }
+
+    /// Stops the clock of tokio: only `advance` moves it, so a limit does not end while a good conversion is slow. The
+    /// blocking task holds off the automatic advance of an idle runtime. It ends with the sender, or after 60 s: then a
+    /// test that waits for ever gets its timeout.
+    fn stop_clock() -> std::sync::mpsc::Sender<()> {
+        let (hold, held) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(60)));
+        tokio::time::pause();
+        hold
+    }
+
+    /// Waits until a shell runs `hang` on a JPEG, and gives its process ID. Not the process `last`.
+    async fn hangs(hang: &Path, last: Option<u32>) -> io::Result<u32> {
+        let shell = [b"/bin/sh\0", hang.as_os_str().as_encoded_bytes(), b"\0"].concat();
+        let find = move || {
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < end {
+                let pid = std::fs::read_dir("/proc")?.flatten().find_map(|e| {
+                    let pid = e.file_name().to_str()?.parse().ok()?;
+                    let line = std::fs::read(e.path().join("cmdline")).ok()?;
+                    let jpeg = line.windows(9).any(|w| w == b"jpeg_pipe");
+                    (Some(pid) != last && jpeg && line.starts_with(&shell)).then_some(pid)
+                });
+                if let Some(pid) = pid {
+                    return Ok(pid);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err("the hanging ffmpeg does not run"))
+        };
+        tokio::task::spawn_blocking(find).await.map_err(err)?
+    }
+
     /// REQ-CST-023: the conversions of the first three pictures hang. They share one limit: the stream starts black after
     /// it, and the fourth picture shows.
     #[tokio::test]
     async fn it_cst_023_first_pictures_hang() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let d = dir.path().canonicalize()?;
-        let hang = picture(&d, "1.jpg", "color=white:s=64x36")?;
+        let jpeg = picture(&d, "1.jpg", "color=white:s=64x36")?;
         let white = picture(&d, "2.png", "color=white:s=64x36")?;
-        let (feeder, mut failed) =
-            slow_feeder(vec![hang.clone(), hang.clone(), hang, white], (4, 1));
+        let hang = hang_ffmpeg(&d)?;
+        let pictures = vec![jpeg.clone(), jpeg.clone(), jpeg, white];
+        let (feeder, mut failed) = slow_feeder(&hang, pictures, (4, 1));
+        let _clock = stop_clock();
         let mut bytes = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), feeder.run(0, &mut bytes))
+        // Each limit ends only after its conversion hangs. The good conversion has all the time that it needs.
+        let limits = async {
+            let mut last = None;
+            for (want, limit) in [(0, 4), (1, 1), (2, 1)] {
+                last = Some(hangs(&hang, last).await?);
+                assert!(failed.try_recv().is_err(), "{want}: before the limit");
+                // The timer of tokio counts full milliseconds.
+                tokio::time::advance(Duration::from_millis(limit * 1000 + 10)).await;
+                let e = failed.recv().await;
+                assert_eq!(e, Some((want, TranscodeError::Timeout.to_string())));
+            }
+            Ok(())
+        };
+        let run = async { tokio::try_join!(feeder.run(0, &mut bytes), limits) };
+        tokio::time::timeout(Duration::from_secs(10), run)
             .await
             .map_err(err)??;
         let white: Vec<bool> = bytes.chunks(64 * 36 * 3 / 2).map(|f| f[0] > 200).collect();
         assert_eq!(white, [false, false, false, true, true, true]);
-        for want in 0..3 {
-            let (i, why) = failed.recv().await.ok_or_else(|| err("no error"))?;
-            assert_eq!((i, why), (want, TranscodeError::Timeout.to_string()));
-        }
         Ok(())
     }
 
@@ -2742,15 +3041,24 @@ pub(crate) mod it {
         let bad = d.join("bad.gif");
         std::fs::write(&bad, b"GIF89a not a picture")?;
         pictures.push(bad);
-        let (feeder, mut failed) = slow_feeder(pictures, (2, 2));
+        let hang = hang_ffmpeg(&d)?;
+        // The search has 2 s in all. A full try has 3 s, so no try of the search is a full one.
+        let (feeder, mut failed) = slow_feeder(&hang, pictures, (2, 3));
+        let _clock = stop_clock();
         let mut bytes = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), feeder.run(29, &mut bytes))
+        let limit = async {
+            assert_eq!(failed.recv().await.map(|(i, _)| i), Some(29));
+            hangs(&hang, None).await?;
+            tokio::time::advance(Duration::from_millis(2010)).await;
+            Ok(())
+        };
+        let run = async { tokio::try_join!(feeder.run(29, &mut bytes), limit) };
+        tokio::time::timeout(Duration::from_secs(10), run)
             .await
             .map_err(err)??;
         // 1 s of the picture, and 2 s more.
         assert_eq!(bytes.len(), 3 * 64 * 36 * 3 / 2);
         assert!(bytes[0] < 20, "black");
-        assert_eq!(failed.try_recv().ok().map(|(i, _)| i), Some(29));
         assert!(failed.try_recv().is_err(), "a picture without a full try");
         Ok(())
     }
@@ -2917,16 +3225,14 @@ pub(crate) mod it {
     /// A fake ffmpeg in `dir`: it writes the playlist and one segment into the folder of its last argument, then
     /// runs `then`.
     fn fake_ffmpeg(dir: &Path, then: &str) -> io::Result<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("ffmpeg");
-        std::fs::write(
+        script(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\nfor a; do last=$a; done\np=${{last#file:}}\necho x > \"${{p%/*}}/s0.ts\"\n\
                  printf '#EXTM3U\\n' > \"$p\"\n{then}\n"
             ),
         )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         Ok(path)
     }
 
@@ -3018,6 +3324,23 @@ pub(crate) mod it {
         Ok(())
     }
 
+    /// B5: a link in place of the playlist does not start the item, also when its target is there.
+    #[tokio::test]
+    async fn b5_playlist_link_does_not_start_the_item() -> io::Result<()> {
+        let src = tempfile::tempdir()?;
+        let mkv = src.path().join("a.mkv");
+        make(&mkv, "320x240", 1, HEVC_10BIT)?;
+        let mut tools = Tools::new(Gpu::CpuOnly);
+        tools.ffmpeg = src.path().join("ffmpeg");
+        script(
+            &tools.ffmpeg,
+            "#!/bin/sh\nfor a; do last=$a; done\nln -s /etc/passwd \"${last#file:}\"\n",
+        )?;
+        let r = transcode(&mkv, &DeviceLimit::default(), 0.0, &tools).await;
+        assert!(r.is_err(), "the item started with a link as its playlist");
+        Ok(())
+    }
+
     /// The wait for `#EXT-X-ENDLIST` ends after `ENDLIST_WAIT`, and the item starts as live.
     #[tokio::test]
     async fn short_item_without_endlist_starts_after_the_limit() -> io::Result<()> {
@@ -3050,6 +3373,98 @@ pub(crate) mod it {
             Some(false),
             "a hung ffmpeg must end the item as failed"
         );
+        Ok(())
+    }
+
+    /// Calls `ended` again and again, as the session does: each event of the device drops the call, at least once per
+    /// second while an item plays.
+    async fn ended_between_events(hls: &mut Hls) -> Option<bool> {
+        let ends = async {
+            loop {
+                let call = tokio::time::timeout(Duration::from_millis(200), hls.ended());
+                if let Ok(ok) = call.await {
+                    return ok;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ends)
+            .await
+            .ok()
+    }
+
+    /// The time of the playlist does not count: after a suspend or a step of the clock it is old or in the future. New
+    /// segments are progress.
+    #[tokio::test]
+    async fn it_med_010_working_ffmpeg_is_not_stopped() -> io::Result<()> {
+        let src = tempfile::tempdir()?;
+        let mkv = src.path().join("a.mkv");
+        make(&mkv, "320x240", 1, HEVC_10BIT)?;
+        for date in ["2001-01-01", "2100-01-01"] {
+            let mut tools = Tools::new(Gpu::CpuOnly);
+            tools.ffmpeg = fake_ffmpeg(
+                src.path(),
+                &format!(
+                    "for i in $(seq 20); do echo x >> \"${{p%/*}}/s$i.ts\"; touch -d {date} \"$p\"; \
+                     sleep 0.3; done"
+                ),
+            )?;
+            let mut hls = transcode(&mkv, &DeviceLimit::default(), 0.0, &tools).await?;
+            hls.stall = Duration::from_secs(2);
+            let r = ended_between_events(&mut hls).await;
+            assert_eq!(r, Some(true), "{date}");
+        }
+        Ok(())
+    }
+
+    /// No progress for the stall time stops ffmpeg, also while events of the device arrive, and also when the tool
+    /// touches the playlist and writes to one file.
+    #[tokio::test]
+    async fn it_med_010_no_progress_is_stopped_while_events_arrive() -> io::Result<()> {
+        let src = tempfile::tempdir()?;
+        let mkv = src.path().join("a.mkv");
+        make(&mkv, "320x240", 1, HEVC_10BIT)?;
+        for then in [
+            "exec sleep 1000",
+            "while :; do touch \"$p\"; echo x >> \"${p%/*}/s1.ts.tmp\"; sleep 0.2; done",
+        ] {
+            let mut tools = Tools::new(Gpu::CpuOnly);
+            tools.ffmpeg = fake_ffmpeg(src.path(), then)?;
+            let mut hls = transcode(&mkv, &DeviceLimit::default(), 0.0, &tools).await?;
+            hls.stall = Duration::from_secs(1);
+            assert_eq!(ended_between_events(&mut hls).await, Some(false), "{then}");
+        }
+        Ok(())
+    }
+
+    /// B5: a transcode folder over its size limit, or with a folder in it, stops ffmpeg and fails the item.
+    #[tokio::test]
+    async fn b5_transcode_folder_has_a_size_limit() -> io::Result<()> {
+        let src = tempfile::tempdir()?;
+        let mkv = src.path().join("a.mkv");
+        make(&mkv, "320x240", 1, HEVC_10BIT)?;
+        // Files with holes: they use no memory. Each is under the limit for one file.
+        for fill in [
+            "truncate -s 1100M \"${p%/*}/s1.ts\" \"${p%/*}/s2.ts\"",
+            "mkdir \"${p%/*}/x\"",
+            "chmod 300 \"${p%/*}\"",
+            "truncate -s 1100M \"${p%/*}/s1.ts\" \"${p%/*}/s2.ts\"; exit 0",
+        ] {
+            let mut tools = Tools::new(Gpu::CpuOnly);
+            tools.ffmpeg = fake_ffmpeg(src.path(), &format!("sleep 1\n{fill}\nexec sleep 1000"))?;
+            let mut hls = transcode(&mkv, &DeviceLimit::default(), 0.0, &tools).await?;
+            assert_eq!(ended_between_events(&mut hls).await, Some(false), "{fill}");
+        }
+        // Before the first playlist.
+        let mut tools = Tools::new(Gpu::CpuOnly);
+        tools.ffmpeg = src.path().join("early");
+        script(
+            &tools.ffmpeg,
+            "#!/bin/sh\nfor a; do last=$a; done\np=${last#file:}\n\
+             truncate -s 1100M \"${p%/*}/s1.ts\" \"${p%/*}/s2.ts\"\nexec sleep 1000\n",
+        )?;
+        let r = transcode(&mkv, &DeviceLimit::default(), 0.0, &tools).await;
+        let text = r.err().map(|e| e.to_string());
+        assert_eq!(text, Some(TranscodeError::Failed.to_string()));
         Ok(())
     }
 

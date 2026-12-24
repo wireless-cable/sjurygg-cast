@@ -68,18 +68,27 @@ Kirigami.ApplicationWindow {
     // The name comes from the network (B3): the dialog has no title, and its labels are plain text.
     QQC2.Dialog {
         id: removeDialog
-        property int index: -1
+        // The device when the dialog opened. Not its row: an announce from the network can move the rows (B3).
+        property string deviceId: ""
+        property string deviceName: ""
         // The focus goes back to this button when the dialog closes.
         property Item opener: null
+        function ask(index, button) {
+            deviceId = prefs.deviceId(index);
+            deviceName = prefs.deviceName(index);
+            opener = button;
+            open();
+        }
         modal: true
         anchors.centerIn: parent
         width: Math.min(window.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 24)
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.largeSpacing
             Kirigami.Heading {
+                id: removeHeading
                 Layout.fillWidth: true
                 level: 3
-                text: prefs.tr("Remove {name}?").replace("{name}", prefs.deviceName(removeDialog.index))
+                text: prefs.tr("Remove {name}?").replace("{name}", removeDialog.deviceName)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
@@ -96,11 +105,12 @@ Kirigami.ApplicationWindow {
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.RejectRole
             }
             QQC2.Button {
+                id: removeConfirm
                 text: prefs.tr("Remove")
                 icon.name: "edit-delete-remove"
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.DestructiveRole
                 onClicked: {
-                    prefs.removeDevice(removeDialog.index);
+                    prefs.removeDevice(removeDialog.deviceId);
                     removeDialog.close();
                 }
             }
@@ -113,11 +123,31 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // `--self-check`: when the devices show, print the values of the window, change one value, and end.
+    // `--self-check`: when the devices show, print the values of the window, open the Remove dialog of the second
+    // device, and change one value. The fake daemon then adds a device before it: confirm the dialog. End when the
+    // fake daemon removed a device. With another second device, the daemon is not the fake one: change nothing, fail.
+    // ".invalid" is a reserved name (RFC 2606): no real device has this address.
     Timer {
+        property int step: 0
         interval: 100
+        repeat: true
         running: prefs.selfCheck && prefs.ready && devices.count > 0
         onTriggered: {
+            if (step === 1 && devices.count === 3) {
+                step = 2;
+                console.log("check-remove " + JSON.stringify(removeHeading.text));
+                removeConfirm.clicked();
+            } else if (step === 2 && devices.count === 2) {
+                Qt.quit();
+            }
+            if (step !== 0)
+                return;
+            step = 1;
+            if (prefs.deviceId(1) !== "manual:self-check.invalid" || prefs.deviceName(1) !== "Office") {
+                console.log("check-failed: not the fake daemon");
+                Qt.exit(1);
+                return;
+            }
             console.log("check " + JSON.stringify({
                 window: window.title,
                 openWindow: openWindowBox.checked,
@@ -150,16 +180,20 @@ Kirigami.ApplicationWindow {
                 item = item.nextItemInFocusChain(true);
             }
             console.log("check-tabs " + JSON.stringify(tabs));
+            removeDialog.ask(1, null);
             // A user change: the fake daemon gets SetSetting.
             openWindowBox.toggle();
             openWindowBox.toggled();
-            quit.start();
         }
     }
+    // The self-check always ends, also with no daemon, no device or no list change.
     Timer {
-        id: quit
-        interval: 1000
-        onTriggered: Qt.quit()
+        interval: 30000
+        running: prefs.selfCheck
+        onTriggered: {
+            console.log("check-failed: no end in 30 s");
+            Qt.exit(1);
+        }
     }
 
     pageStack.initialPage: Kirigami.ScrollablePage {
@@ -367,11 +401,7 @@ Kirigami.ApplicationWindow {
                                 visible: prefs.deviceManual(device.index)
                                 text: prefs.tr("Remove this device")
                                 icon.name: "edit-delete-remove"
-                                onClicked: {
-                                    removeDialog.index = device.index;
-                                    removeDialog.opener = removeButton;
-                                    removeDialog.open();
-                                }
+                                onClicked: removeDialog.ask(device.index, removeButton)
                             }
                         }
                     }

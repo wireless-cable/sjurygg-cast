@@ -49,7 +49,11 @@ pub enum Event {
     },
     /// The user moved the queue (next, previous, replace). The daemon moved the queue first.
     Jump,
-    ConnectionLost,
+    /// `attempt` is the first reconnect attempt, from 1. After a connection that did not last, the daemon counts on from
+    /// the attempt that made it, so that a device cannot get a new load for ever.
+    ConnectionLost {
+        attempt: u8,
+    },
     Reconnected,
     ReconnectFailed,
     /// The user stopped, or the app closed on the TV.
@@ -184,11 +188,14 @@ impl State {
             // The diagram has Playing and Paused. Loading, Buffering and ItemError have an open connection too.
             (
                 S::Loading | S::Playing | S::Paused { .. } | S::Buffering | S::ItemError,
-                E::ConnectionLost,
-            ) => (
-                S::Reconnecting { attempt: 1 },
-                vec![F::Reconnect { attempt: 1 }],
-            ),
+                E::ConnectionLost { attempt },
+            ) if attempt <= MAX_ATTEMPTS => {
+                (S::Reconnecting { attempt }, vec![F::Reconnect { attempt }])
+            }
+            (
+                S::Loading | S::Playing | S::Paused { .. } | S::Buffering | S::ItemError,
+                E::ConnectionLost { .. },
+            ) => (S::Failed, vec![F::ShowError(SessionError::DeviceLost)]),
             (S::Reconnecting { .. }, E::Reconnected) => (S::Loading, vec![F::ReloadAtPosition]),
             (S::Reconnecting { attempt }, E::ReconnectFailed) if attempt < MAX_ATTEMPTS => (
                 S::Reconnecting {
@@ -255,7 +262,11 @@ mod tests {
     fn ut_cst_006_three_reconnect_attempts_then_failed() {
         let r = run(
             S::Playing,
-            &[E::ConnectionLost, E::ReconnectFailed, E::ReconnectFailed],
+            &[
+                E::ConnectionLost { attempt: 1 },
+                E::ReconnectFailed,
+                E::ReconnectFailed,
+            ],
         );
         assert_eq!(
             r,
@@ -281,10 +292,31 @@ mod tests {
         );
     }
 
+    /// B4: the attempts count on over connections that did not last. After the last one, the device is lost.
+    #[test]
+    fn b4_connection_lost_after_the_last_attempt_fails() {
+        assert_eq!(
+            S::Playing.on(E::ConnectionLost { attempt: 3 }),
+            Ok((
+                S::Reconnecting { attempt: 3 },
+                vec![F::Reconnect { attempt: 3 }, F::ReleaseInhibit]
+            ))
+        );
+        for s in [S::Loading, S::Playing, S::Buffering] {
+            assert_eq!(
+                s.on(E::ConnectionLost { attempt: 4 }),
+                Ok((
+                    S::Failed,
+                    vec![F::ShowError(SessionError::DeviceLost), F::ReleaseInhibit]
+                ))
+            );
+        }
+    }
+
     #[test]
     fn ut_cst_006_connection_lost_in_item_error() {
         assert_eq!(
-            S::ItemError.on(E::ConnectionLost),
+            S::ItemError.on(E::ConnectionLost { attempt: 1 }),
             Ok((
                 S::Reconnecting { attempt: 1 },
                 vec![F::Reconnect { attempt: 1 }]

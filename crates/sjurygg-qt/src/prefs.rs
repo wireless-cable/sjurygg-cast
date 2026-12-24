@@ -59,9 +59,8 @@ pub struct PrefsRust {
 
 /// The second line of a device: the address of a manual device, and the limit.
 fn subtitle(d: &DeviceRow, limit: (u32, u64)) -> String {
-    model::is_manual(&d.id)
-        .then(|| d.addresses.first().cloned())
-        .flatten()
+    d.added_address()
+        .map(str::to_owned)
         .into_iter()
         .chain([model::limit_text(limit, tr)])
         .collect::<Vec<_>>()
@@ -313,13 +312,17 @@ impl qobject::Prefs {
     }
 
     pub fn device_manual(&self, index: i32) -> bool {
-        self.device(index)
-            .is_some_and(|(d, _)| model::is_manual(&d.id))
+        self.device(index).is_some_and(|(d, _)| d.is_manual())
     }
 
     /// The name of the device in row `index`, for the Remove dialog.
     pub fn device_name(&self, index: i32) -> QString {
         QString::from(&self.device(index).map(|(d, _)| d.name).unwrap_or_default())
+    }
+
+    /// The ID of the device in row `index`, for the Remove dialog.
+    pub fn device_id(&self, index: i32) -> QString {
+        QString::from(&self.device(index).map(|(d, _)| d.id).unwrap_or_default())
     }
 
     pub fn change_height(self: Pin<&mut Self>, index: i32, at: i32) {
@@ -373,12 +376,10 @@ impl qobject::Prefs {
     }
 
     /// RemoveDevice after the user said yes. The daemon sends `DevicesChanged`, and the list follows it.
-    pub fn remove_device(self: Pin<&mut Self>, index: i32) {
-        let Some((d, _)) = self.device(index) else {
-            return;
-        };
+    pub fn remove_device(self: Pin<&mut Self>, id: &QString) {
+        let id = id.to_string();
         self.call(
-            move |p| async move { p.remove_device(&d.id).await },
+            move |p| async move { p.remove_device(&id).await },
             |p, r| {
                 if let Err(e) = r {
                     p.notice(QString::from(&sjurygg_ui_model::explain(&e, tr)));

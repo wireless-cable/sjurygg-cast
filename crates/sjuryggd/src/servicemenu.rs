@@ -17,7 +17,8 @@ use sjurygg_dbus::{Daemon1Proxy, DeviceRow, zbus};
 
 pub const FILE: &str = "sjurygg.desktop";
 
-/// Most devices in the menu. The others are not in the Dolphin menu; the CLI reaches them.
+/// Most devices in the menu. Any LAN host can announce more devices than this (B3). The devices that the user added
+/// come first, so the cut removes discovered ones. The others are not in the Dolphin menu; the CLI reaches them.
 const MAX_DEVICES: usize = 32;
 
 /// `$XDG_DATA_HOME/kio/servicemenus`, else `$HOME/.local/share/kio/servicemenus`.
@@ -63,21 +64,16 @@ fn exec_arg(s: &str) -> String {
 }
 
 fn label(d: &DeviceRow) -> String {
-    let detail: Vec<String> = d
-        .protocol_label()
-        .into_iter()
-        .map(str::to_owned)
-        .chain(d.playing.then(|| tr("playing")))
-        .collect();
+    let detail = d.label_detail(tr);
     if detail.is_empty() {
         d.name.clone()
     } else {
-        format!("{} — {}", d.name, detail.join(" · "))
+        format!("{} — {detail}", d.name)
     }
 }
 
-/// The service menu for `devices` (mockup 2), or `None` with no device. The rows are sorted by name (case-insensitive),
-/// then by ID, and cut to [`MAX_DEVICES`]. Action keys are numbers, never device text.
+/// The service menu for `devices` (mockup 2), or `None` with no device. The rows have the order of
+/// [`DeviceRow::menu_key`] and are cut to [`MAX_DEVICES`]. Action keys are numbers, never device text.
 ///
 /// The first line `#!/bin/false` makes the file useless as a script, also with mode 0700; KConfig skips it as a
 /// comment. `X-KDE-Protocols=file`: the CLI casts local files only.
@@ -86,7 +82,7 @@ pub fn render(devices: &[DeviceRow]) -> Option<String> {
         return None;
     }
     let mut devices: Vec<&DeviceRow> = devices.iter().collect();
-    devices.sort_by_cached_key(|d| d.sort_key());
+    devices.sort_by_cached_key(|d| d.menu_key());
     devices.truncate(MAX_DEVICES);
     let keys: Vec<String> = (0..devices.len()).map(|n| format!("device{n}")).collect();
     let mut out = format!(
@@ -367,6 +363,48 @@ mod tests {
         let text = render(&many).unwrap_or_default();
         assert_eq!(text.matches("[Desktop Action ").count(), 32);
         assert!(text.contains("X-KDE-Protocols=file\n"));
+    }
+
+    /// B3: an announced device with the name of an added device does not look like it. The added one is first and
+    /// shows its address, and its `Exec` has its ID.
+    #[test]
+    fn fmi_003_added_device_is_first_and_shows_its_address() {
+        let mut added = row("manual:172.20.0.7:46899", "Living Room TV", "fcast", true);
+        added.addresses = vec!["172.20.0.7".into()];
+        let mut found = row("fcast:Living Room TV", "Living Room TV", "fcast", false);
+        found.addresses = vec!["172.20.0.66".into()];
+        let text = render(&[found, added]).unwrap_or_default();
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("Name=") || l.starts_with("Exec="))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Name=Living Room TV — FCast · 172.20.0.7 · playing",
+                "Exec=sjurygg cast --device \"manual:172.20.0.7:46899\" %F",
+                "Name=Living Room TV — FCast",
+                "Exec=sjurygg cast --device \"fcast:Living Room TV\" %F",
+            ]
+        );
+    }
+
+    /// B3: announced devices whose names sort first do not push a device that the user added out of the menu.
+    #[test]
+    fn fmi_020_cut_keeps_manual_devices() {
+        let mut rows: Vec<DeviceRow> = (0..40)
+            .map(|n| row(&format!("cast:{n}"), &format!("!{n:02}"), "cast", false))
+            .collect();
+        rows.push(row("manual:172.20.0.9", "Office", "fcast", false));
+        rows.push(row("manual:172.20.0.8", "! Attic", "unknown", false));
+        let text = render(&rows).unwrap_or_default();
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("Name="))
+            .collect();
+        let mut want = vec!["! Attic".to_owned(), "Office — FCast".to_owned()];
+        want.extend((0..30).map(|n| format!("!{n:02} — Google Cast")));
+        assert_eq!(names, want);
     }
 
     /// A symbolic link at the temporary path is not followed; its target stays as it was.

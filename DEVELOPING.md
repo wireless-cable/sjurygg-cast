@@ -32,8 +32,8 @@ Run each command in the root folder of the repository. The commands are for a PO
 |---|---|
 | All crates | Rust 1.99 or later (`rust-version` in `Cargo.toml`) |
 | `sjurygg-gtk` | The development files of GTK 4 (4.12 or later), libadwaita (1.5 or later) and gettext |
-| `sjurygg-qt` | Qt 6 (`qtbase` and `qtdeclarative`, with `qmake6` in `PATH` or `QMAKE` set to its path), a C++ compiler. To run it: Kirigami 6 and the Qt Quick style `org.kde.desktop` (qqc2-desktop-style). |
-| Integration tests (`--features it`) | `dbus-daemon`, `playerctl`, `bwrap`, `prlimit`, `ffmpeg` and `ffprobe` with `libx264` |
+| `sjurygg-qt` | Qt 6 (`qtbase` and `qtdeclarative`, with `qmake6` in `PATH` or `QMAKE` set to its path), a C++ compiler, and `lld`, `mold` or `ld.gold` in `PATH` (GNU `ld.bfd` cannot link it). To run it: Kirigami 6 and the Qt Quick style `org.kde.desktop` (qqc2-desktop-style). |
+| Integration tests (`--features it`) | `dbus-daemon`, `playerctl`, `bwrap` with `--ro-bind-fd` (0.10 or later, or 0.9.0-1ubuntu0.1 or later of Ubuntu 24.04), `prlimit`, `ffmpeg` and `ffprobe` with `libx264` |
 | Test of the Nautilus extension | `dbus-run-session`, `python3` with PyGObject |
 | `qmllint` | The `qmllint` of Qt 6 |
 | `packaging/test_install.sh` | `cc`, `ldd`. Its D-Bus activation part needs `unshare -rn`, else it prints SKIP. |
@@ -223,7 +223,7 @@ test.
 | `crates/sjurygg-ui-model/` | The logic that `sjurygg-gtk` and `sjurygg-qt` share (library) |
 | `crates/sjurygg-win/` | Windows parts: file checks and the ffmpeg sandbox (library) |
 | `integrations/` | The Nautilus, Nemo and Caja extension (Python), the Thunar action, the `.desktop` and D-Bus service files |
-| `packaging/` | `install.sh`, `tarball.sh`, the Debian, RPM and Arch files, the Gentoo overlay, the container builds |
+| `packaging/` | `install.sh`, `tarball.sh`, the Debian, RPM and Arch files, the container builds |
 | `po/` | Translations (German, Traditional Chinese) |
 | `tests/a11y/` | The accessibility check and the fake daemon of the windows |
 | `tests/shots/` | The screenshot script |
@@ -279,7 +279,7 @@ or when a `.po` file has no translation for it.
 |---|---|---|
 | Tarball for `~/.local` | `cargo build --release` then `sh packaging/tarball.sh` | `sjurygg-<version>-<arch>.tar.gz` |
 | Debian, Fedora, Arch Linux | `sh packaging/ci/packages.sh deb` (or `rpm`, `arch`) *(untested)* | `packaging-out/<kind>/` |
-| Gentoo | the overlay in `packaging/gentoo` | see the README |
+| Gentoo | the overlay [`wireless`](https://github.com/wireless-cable/wireless-overlay), a separate project | see its README |
 
 A tag `v<version>` starts `.github/workflows/release.yml`. The tag must be `v` and the version in `Cargo.toml`. The
 workflow builds the tarball (`sh packaging/ci/gate.sh tarball` in a `debian:13` container) and the three packages

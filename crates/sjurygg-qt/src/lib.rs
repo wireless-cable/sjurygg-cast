@@ -293,6 +293,7 @@ mod tests {
             "player.queue[",
             "player.firewall",
             "prefs.device",
+            "removeDialog.deviceName",
             "dialog.heading",
             "dialog.body",
             "dialog.error",

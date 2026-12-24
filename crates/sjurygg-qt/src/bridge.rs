@@ -107,7 +107,18 @@ pub mod qobject {
         #[qinvokable]
         fn ffmpeg_help(self: &Self) -> QString;
 
-        /// `Session1.OpenFirewallPort` of the session that sent the `FetchBlocked`, with its own limit of 2 minutes.
+        /// "Open port…": the dialog gets the values of the last `FetchBlocked` and opens (`firewall_open`).
+        #[qinvokable]
+        fn show_firewall(self: Pin<&mut Self>);
+
+        #[qsignal]
+        fn firewall_open(self: Pin<&mut Self>);
+
+        /// The session of the dialog no longer shows.
+        #[qsignal]
+        fn firewall_close(self: Pin<&mut Self>);
+
+        /// `Session1.OpenFirewallPort` of the session that the dialog showed, with its own limit of 2 minutes.
         #[qinvokable]
         fn open_firewall_port(self: Pin<&mut Self>);
 
@@ -171,13 +182,16 @@ pub mod qobject {
         fn device_manual(self: &Self, index: i32) -> bool;
         #[qinvokable]
         fn device_name(self: &Self, index: i32) -> QString;
+        #[qinvokable]
+        fn device_id(self: &Self, index: i32) -> QString;
 
         #[qinvokable]
         fn change_height(self: Pin<&mut Self>, index: i32, at: i32);
         #[qinvokable]
         fn change_bitrate(self: Pin<&mut Self>, index: i32, tenths: i32);
+        /// By its ID: the rows can move while the Remove dialog is open.
         #[qinvokable]
-        fn remove_device(self: Pin<&mut Self>, index: i32);
+        fn remove_device(self: Pin<&mut Self>, id: &QString);
         #[qinvokable]
         fn add_device(self: Pin<&mut Self>, text: &QString);
         #[qinvokable]

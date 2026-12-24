@@ -224,25 +224,47 @@ pub async fn to_webvtt(
 /// The tags that ffmpeg writes into WebVTT cue text. Other `<` is text.
 const CUE_TAGS: [&str; 6] = ["<b>", "</b>", "<i>", "</i>", "<u>", "</u>"];
 
-/// ffmpeg copies `<` and `&` of ASS text into the cue text as they are, so `<script>` reaches the
-/// receiver as a tag. This escapes them in cue text lines, and keeps the tags of [`CUE_TAGS`]. The header and the
-/// timing lines stay as they are.
+/// Is `t` a WebVTT time, `[<hours>:]MM:SS.mmm`, with 2 or more digits for the hours?
+fn is_time(t: &str) -> bool {
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let Some((clock, ms)) = t.split_once('.') else {
+        return false;
+    };
+    let parts: Vec<&str> = clock.split(':').collect();
+    let (hours, rest) = match parts[..] {
+        [h, m, s] => (h, [m, s]),
+        [m, s] => ("00", [m, s]),
+        _ => return false,
+    };
+    ms.len() == 3
+        && digits(ms)
+        && hours.len() >= 2
+        && digits(hours)
+        && rest.iter().all(|p| p.len() == 2 && digits(p))
+}
+
+/// Splits a WebVTT timing line after its two times. `None`: not a timing line.
+fn timing(line: &str) -> Option<(&str, &str)> {
+    let (start, rest) = line.split_once(" --> ")?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    (is_time(start) && is_time(&rest[..end])).then(|| line.split_at(line.len() - rest.len() + end))
+}
+
+/// ffmpeg copies `<`, `&`, `-->` and blank lines of ASS text into the cue text as they are, so `<script>` reaches the
+/// receiver as a tag. This escapes each line, and keeps the tags of [`CUE_TAGS`]. Only the two times of a timing line
+/// stay as they are, and only when no cue is open.
 fn escape_cues(vtt: &str) -> String {
     let mut out = String::with_capacity(vtt.len());
     let mut in_cue = false;
     for line in vtt.split_inclusive('\n') {
+        let mut rest = line;
         if line.trim().is_empty() {
             in_cue = false;
-        } else if line.contains("-->") {
+        } else if let Some((times, settings)) = timing(line).filter(|_| !in_cue) {
             in_cue = true;
-            out.push_str(line);
-            continue;
+            out.push_str(times);
+            rest = settings;
         }
-        if !in_cue {
-            out.push_str(line);
-            continue;
-        }
-        let mut rest = line;
         while let Some(c) = rest.chars().next() {
             match c {
                 '&' => out.push_str("&amp;"),
@@ -307,6 +329,50 @@ mod tests {
             "WEBVTT\n\n00:00.000 --> 00:01.000\n<i>Hi</i> &lt;script&gt;x&lt;/script&gt; a&lt;b &amp; c &gt; d\n\n\
              00:01.000 --> 00:02.000 align:start\n<b>ok</b>\n"
         );
+    }
+
+    /// Only a line with two times where no cue is open is a timing line. Each other line is escaped: a text line with
+    /// `-->`, a text line after a blank line, an identifier, and the settings after the times.
+    #[test]
+    fn b5_only_timing_lines_stay() {
+        for (line, want) in [
+            // After the timing line of an open cue.
+            (
+                "a\n<img src=x> -->\n<s>",
+                "a\n&lt;img src=x&gt; --&gt;\n&lt;s&gt;",
+            ),
+            (
+                "00:00.000 --> 00:01.000\n<s>",
+                "00:00.000 --&gt; 00:01.000\n&lt;s&gt;",
+            ),
+            // After a blank line.
+            (
+                "a\n\n<s>x</s>\n\n& <s>",
+                "a\n\n&lt;s&gt;x&lt;/s&gt;\n\n&amp; &lt;s&gt;",
+            ),
+            ("a\n\n<s> -->\n<s>", "a\n\n&lt;s&gt; --&gt;\n&lt;s&gt;"),
+            (
+                "\n<s> 00:00.000 --> 00:01.000",
+                "\n&lt;s&gt; 00:00.000 --&gt; 00:01.000",
+            ),
+            (
+                "\n00:00.000 --> 00:01.000<s>",
+                "\n00:00.000 --&gt; 00:01.000&lt;s&gt;",
+            ),
+            ("\n0:00.000 --> 00:01.000", "\n0:00.000 --&gt; 00:01.000"),
+            ("\n00:00.000 --> 00:01", "\n00:00.000 --&gt; 00:01"),
+            // A new cue, with an identifier and settings.
+            (
+                "a\n\n<s>\n100:00:00.000 --> 1234:00:01.000 align:start line:-1 <s>\r\n<s>",
+                "a\n\n&lt;s&gt;\n100:00:00.000 --> 1234:00:01.000 align:start line:-1 &lt;s&gt;\r\n&lt;s&gt;",
+            ),
+        ] {
+            let head = "WEBVTT\n\n00:00.000 --> 00:01.000\n";
+            assert_eq!(
+                escape_cues(&format!("{head}{line}\n")),
+                format!("{head}{want}\n")
+            );
+        }
     }
 
     // Unix links, modes or sysfs.
@@ -472,6 +538,51 @@ mod it {
         assert!(
             text.contains("<i>Hi</i> &lt;script&gt;x&lt;/script&gt;"),
             "{text}"
+        );
+        Ok(())
+    }
+
+    /// The real output of `ffmpeg` for each side-car type: the timing lines stay, also with more than 99 hours, and no
+    /// markup of the file passes.
+    #[tokio::test]
+    async fn it_med_021_only_timing_lines_stay() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        let ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, \
+                   MarginR, MarginV, Effect, Text\n\
+                   Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,a\\N<img src=x> -->\\Nb\\N\\N<s>c</s>\n\
+                   Dialogue: 0,100:00:01.00,100:00:02.00,Default,,0,0,0,,{\\i1}d{\\i0}\n";
+        let srt = "1\n00:00:00,500 --> 00:00:01,000 X1:10 X2:20 Y1:1 Y2:2\na <script>b</script> -->\n\n\
+                   2\n100:00:01,000 --> 100:00:02,000\n<i>d</i>\n";
+        let web = "WEBVTT\n\nSTYLE\n::cue(b) { color: red }\n\nNOTE <s>\n\nid <s>\n\
+                   00:00.500 --> 00:01.000 align:start line:-1\na &lt;s&gt; <v Bob>b</v>\n\n\
+                   100:00:01.000 --> 100:00:02.000\n<i>d</i>\n";
+        std::fs::write(d.join("a.mkv"), "x")?;
+        for (n, text) in [("a.ass", ass), ("a.srt", srt), ("a.vtt", web)] {
+            std::fs::write(d.join(n), text)?;
+        }
+        let media = File::open(d.join("a.mkv"))?;
+        let mut got = Vec::new();
+        for t in list(&d.join("a.mkv"), &[]) {
+            let out = to_webvtt(&t, &media, None, ffmpeg()).await;
+            got.push(vtt(out.map_err(io::Error::other)?)?);
+        }
+        assert_eq!(got.len(), 3);
+        for (text, start) in got.iter().zip(["00:00.000", "00:00.500", "00:00.500"]) {
+            assert!(
+                text.contains(&format!("\n\n{start} --> 00:01.000\na")),
+                "{text}"
+            );
+            let late = "\n\n100:00:01.000 --> 100:00:02.000\n<i>d</i>\n";
+            assert!(text.ends_with(late), "{text}");
+            assert_eq!(text.matches("-->").count(), 2, "{text}");
+            let tags = text.replace("<i>", "").replace("</i>", "");
+            assert!(!tags.contains('<'), "{text}");
+        }
+        assert!(
+            got[0].contains("a\n&lt;img src=x&gt; --&gt;\nb\n\n&lt;s&gt;c&lt;/s&gt;\n"),
+            "{}",
+            got[0]
         );
         Ok(())
     }

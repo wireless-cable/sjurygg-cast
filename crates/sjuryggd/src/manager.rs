@@ -494,6 +494,7 @@ pub(crate) mod tests {
             port,
             fingerprint: None,
             manual: true,
+            instance: None,
         }
     }
 
@@ -862,6 +863,7 @@ mod it {
             port: Some(addr.port()),
             fingerprint: None,
             manual: true,
+            instance: None,
         };
         let cast = async |device: Device| {
             let (reply, answer) = tokio::sync::oneshot::channel();
@@ -928,6 +930,7 @@ mod it {
             port: None,
             fingerprint: fp.map(Into::into),
             manual,
+            instance: None,
         };
         assert!(
             takes_append(&d(false, Some(FP2)), Some(fp)),

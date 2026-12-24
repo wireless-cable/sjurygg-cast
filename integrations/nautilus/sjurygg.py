@@ -79,6 +79,8 @@ def _(text):
 
 PROTOCOLS = {"cast": "Google Cast", "fcast": "FCast"}
 MEDIA = ("video/", "audio/", "image/")
+# Longest address in a label, in characters. Each IPv6 address fits; only a long host name is cut.
+LABEL_ADDRESS_CHARS = 40
 
 
 def mnemonic_safe(text):
@@ -86,9 +88,21 @@ def mnemonic_safe(text):
     return text.replace("_", "__")
 
 
-def device_label(name, protocol, playing):
-    """`name — protocol · playing` (mockup 1). `name` comes from the network: the daemon cleaned it (B3)."""
+def is_manual(device_id):
+    """A device that the user added. The daemon gives only these the prefix `manual:`."""
+    return device_id.startswith("manual:")
+
+
+def device_label(device_id, name, protocol, addresses, playing):
+    """`name — protocol · address · playing` (REQ-FMI-003), as `DeviceRow::label_detail` in sjurygg-dbus. `name` comes
+    from the network: the daemon cleaned it (B3). Any host on the network can announce the name of an added device,
+    so only an added device shows its address."""
     parts = [PROTOCOLS.get(protocol, "")]
+    if is_manual(device_id) and addresses:
+        address = addresses[0]
+        if len(address) > LABEL_ADDRESS_CHARS:
+            address = address[:LABEL_ADDRESS_CHARS - 1] + "…"
+        parts.append(address)
     if playing:
         parts.append(_("playing"))
     detail = " · ".join(p for p in parts if p)
@@ -129,8 +143,9 @@ class SjuryggMenu(GObject.GObject, FM.MenuProvider):
             self.emit_items_updated_signal()
 
     def devices(self):
-        """Rows of ListDevices: (id, name, protocol, addresses, playing), sorted by name (case-insensitive), then ID.
-        Empty when the daemon does not answer in LIST_TIMEOUT."""
+        """Rows of ListDevices: (id, name, protocol, addresses, playing). The devices that the user added come first.
+        Each group is sorted by name (case-insensitive), then ID. Empty when the daemon does not answer in
+        LIST_TIMEOUT."""
         if self.proxy is None:
             return []
         try:
@@ -138,7 +153,7 @@ class SjuryggMenu(GObject.GObject, FM.MenuProvider):
         except GLib.Error as e:
             print("sjurygg: ListDevices failed:", e.message, file=sys.stderr)
             return []
-        return sorted(reply.unpack()[0], key=lambda r: (r[1].lower(), r[0]))
+        return sorted(reply.unpack()[0], key=lambda r: (not is_manual(r[0]), r[1].lower(), r[0]))
 
     def get_file_items(self, *args):
         # Nautilus 4 gives (files). Nemo and Caja give (window, files).
@@ -150,9 +165,9 @@ class SjuryggMenu(GObject.GObject, FM.MenuProvider):
         sub = FM.Menu()
         top.set_submenu(sub)
         rows = self.devices()
-        for n, (device_id, name, protocol, _addresses, playing) in enumerate(rows):
-            item = FM.MenuItem(name="Sjurygg::Device%d" % n, label=device_label(name, protocol, playing))
-            item.connect("activate", self.on_cast, uris, device_id)
+        for n, row in enumerate(rows):
+            item = FM.MenuItem(name="Sjurygg::Device%d" % n, label=device_label(*row))
+            item.connect("activate", self.on_cast, uris, row[0])
             sub.append_item(item)
         if not rows:
             # ponytail: the daemon does not report a running search. With no device, the row says "Searching…".

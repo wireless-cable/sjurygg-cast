@@ -9,6 +9,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hyper::body::Incoming;
@@ -86,37 +87,67 @@ impl FetchError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     Public,
-    /// A home network: allowed only from a page on a home network (REQ-WEB-020).
+    /// A home network: allowed only from a page on a home network, and from a redirect or a playlist of a server on a
+    /// home network (REQ-WEB-020).
     Private,
     /// Never: loopback, link-local, unspecified, multicast, broadcast, reserved.
     Refused,
 }
 
-/// The addresses and subnets of all interfaces of this PC. A read error gives an empty list.
-pub fn local_nets() -> Vec<LocalNet> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
+/// The addresses and subnets of all interfaces of this PC.
+pub fn local_nets() -> io::Result<Vec<LocalNet>> {
+    Ok(if_addrs::get_if_addrs()?
         .into_iter()
         .map(|i| match i.addr {
             if_addrs::IfAddr::V4(a) => (IpAddr::V4(a.ip), a.prefixlen),
             if_addrs::IfAddr::V6(a) => (IpAddr::V6(a.ip), a.prefixlen),
         })
-        .collect()
+        .collect())
 }
+
+/// [`classify`] with the result of [`local_nets`]. Without the list, an address of this PC looks public: each
+/// address is refused. The warning comes one time for each daemon run.
+fn classify_with(ip: IpAddr, local: io::Result<Vec<LocalNet>>) -> Class {
+    match local {
+        Ok(l) => classify(ip, &l),
+        Err(e) => {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!("web fetch: refused, the network interfaces are not readable: {e}");
+            }
+            Class::Refused
+        }
+    }
+}
+
+/// The IPv6 prefix that an internet provider usually gives to a home.
+/// ponytail: the size is a guess in both directions. A provider can give a /48: home devices outside the /56 count as
+/// public. A provider can give a /60 or a /64, or a VPN has one pool for its users: hosts of other people in the /56 count
+/// as private, so a public page cannot use them, and a page on a private address can.
+const HOME_PREFIX: u8 = 56;
 
 /// The class of `ip`. `local`: the addresses and subnets of the interfaces of this PC ([`local_nets`]).
 /// An address of this PC is refused, like loopback. An address in the subnet of an interface is private, also when
-/// it is a global address: on a dual-stack home network the router and the NAS have global IPv6 addresses.
-/// An IPv4-mapped, NAT64 or 6to4 IPv6 address has the class of its IPv4 address.
+/// it is a global address: on a dual-stack home network the router and the NAS have global IPv6 addresses. A global
+/// IPv6 address in the [`HOME_PREFIX`] of a global IPv6 address of this PC is private too: the interface prefix can be
+/// smaller than the home network (/128 from DHCPv6, or one /64 for each part of the network).
+/// An IPv4-mapped, NAT64 or 6to4 IPv6 address has the class of its IPv4 address. The interfaces are compared with
+/// both forms, because an interface can have a 6to4 address.
 pub fn classify(ip: IpAddr, local: &[LocalNet]) -> Class {
+    // An address with the same first 56 bits is global unicast (2000::/3) too.
+    let global_v6 = matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xe000 == 0x2000);
     let base = classify_global(ip);
-    let ip = match ip {
+    let v4 = match ip {
         IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
         IpAddr::V4(_) => ip,
     };
-    if base == Class::Refused || local.iter().any(|&(a, _)| a == ip) {
+    if base == Class::Refused || local.iter().any(|&(a, _)| a == ip || a == v4) {
         Class::Refused
-    } else if local.iter().any(|&n| n.1 > 0 && in_net(ip, n)) {
+    } else if local
+        .iter()
+        .any(|&n| n.1 > 0 && (in_net(ip, n) || in_net(v4, n)))
+        || global_v6 && local.iter().any(|&(a, _)| in_net(ip, (a, HOME_PREFIX)))
+    {
         // A prefix of 0 is not a subnet: it would make each address private.
         Class::Private
     } else {
@@ -279,7 +310,7 @@ impl Fetcher {
             return *c;
         }
         // Read for each address: the interfaces of the PC change (Wi-Fi, VPN, a new IPv6 prefix).
-        classify(a.ip(), &local_nets())
+        classify_with(a.ip(), local_nets())
     }
 
     /// REQ-WEB-020: the page is on a home network when its host is a private IP address, written as an address.
@@ -291,26 +322,32 @@ impl Fetcher {
             .is_some_and(|(ip, port)| self.class(SocketAddr::new(ip, port)) == Class::Private)
     }
 
-    /// A GET of `url` for the web item `item`, with `range` when given. `private`: from [`Self::page_is_private`].
-    /// Follows redirects. Returns the response that is not a redirect, and the URL that gave it.
+    /// A GET of `url` for the web item `item`, with `range` when given. `private`: a private address is allowed for
+    /// `url`, from [`Self::page_is_private`] or from the get of the playlist that gave `url`.
+    /// Follows redirects. A redirect keeps the right to a private address only when the server that sent it has a
+    /// private address (REQ-WEB-020). Returns the response that is not a redirect, the URL that gave it, and the right
+    /// of the URLs in its body: true when that server has a private address.
     pub async fn get(
         &self,
         item: &WebItem,
         url: &WebUrl,
         range: Option<&HeaderValue>,
         private: bool,
-    ) -> Result<(Response<Incoming>, WebUrl), FetchError> {
+    ) -> Result<(Response<Incoming>, WebUrl, bool), FetchError> {
         // The limit is for the request with all its redirects.
         tokio::time::timeout(HEAD_LIMIT, async {
             let mut url = url.clone();
+            let mut private = private;
             for _ in 0..=MAX_REDIRECTS {
                 // An https item never gets an http request, also not after a redirect.
                 if item.url.https && !url.https {
                     return Err(FetchError::Refused("http after https"));
                 }
-                let r = self.once(item, &url, range, private).await?;
+                let (r, class) = self.once(item, &url, range, private).await?;
+                // The class of the address of the connection. It is private only when `private` was true.
+                private = class == Class::Private;
                 if !is_redirect(r.status()) {
-                    return Ok((r, url));
+                    return Ok((r, url, private));
                 }
                 let to = r
                     .headers()
@@ -350,7 +387,7 @@ impl Fetcher {
             let req = req
                 .body(http_body_util::Full::new(hyper::body::Bytes::from(form)))
                 .map_err(|_| FetchError::Refused("the request does not build"))?;
-            let r = self.exchange(url, false, req).await?;
+            let (r, _) = self.exchange(url, false, req).await?;
             let status = r.status();
             let body = http_body_util::Limited::new(r.into_body(), max)
                 .collect()
@@ -368,7 +405,7 @@ impl Fetcher {
         url: &WebUrl,
         range: Option<&HeaderValue>,
         private: bool,
-    ) -> Result<Response<Incoming>, FetchError> {
+    ) -> Result<(Response<Incoming>, Class), FetchError> {
         let mut req = Request::get(url.uri.path_and_query().map_or("/", |p| p.as_str()));
         let host = url
             .uri
@@ -390,13 +427,13 @@ impl Fetcher {
         self.exchange(url, private, req).await
     }
 
-    /// Connects to a checked address of the host of `url` and sends `req`.
+    /// Connects to a checked address of the host of `url` and sends `req`. Returns the class of that address too.
     async fn exchange(
         &self,
         url: &WebUrl,
         private: bool,
         req: Request<Body>,
-    ) -> Result<Response<Incoming>, FetchError> {
+    ) -> Result<(Response<Incoming>, Class), FetchError> {
         let addrs = self.resolve.lookup(bare(&url.host), url.port).await?;
         let allowed = |c: Class| c == Class::Public || (private && c == Class::Private);
         // Connect to a checked address only: a second DNS answer has no effect. When a connect fails, the next
@@ -404,17 +441,21 @@ impl Fetcher {
         let mut tcp = Err(FetchError::Refused(
             "the host has no address that may be used",
         ));
-        for a in addrs.into_iter().filter(|a| allowed(self.class(*a))) {
+        for a in addrs {
+            let class = self.class(a);
+            if !allowed(class) {
+                continue;
+            }
             tcp = match tokio::time::timeout(CONNECT_LIMIT, TcpStream::connect(a)).await {
-                Ok(r) => r.map_err(FetchError::from),
+                Ok(r) => r.map(|t| (t, class)).map_err(FetchError::from),
                 Err(_) => Err(FetchError::Timeout),
             };
             if tcp.is_ok() {
                 break;
             }
         }
-        let tcp = tcp?;
-        if url.https {
+        let (tcp, class) = tcp?;
+        let r = if url.https {
             let name = ServerName::try_from(bare(&url.host).to_owned())
                 .map_err(|_| FetchError::Tls("not a valid server name"))?;
             let tls = self
@@ -425,7 +466,8 @@ impl Fetcher {
             send(TokioIo::new(tls), req).await
         } else {
             send(TokioIo::new(tcp), req).await
-        }
+        };
+        Ok((r?, class))
     }
 }
 
@@ -606,7 +648,8 @@ pub(crate) mod tests {
     }
 
     /// UT-WEB-020: an address of this PC is refused, and an address in the subnet of an interface is private, also a
-    /// global IPv6 address and a public IPv4 address. Another global address stays public.
+    /// global IPv6 address and a public IPv4 address. A global IPv6 address in the /56 of a global IPv6 address of this
+    /// PC is private too, whatever the prefix of the interface is. Another global address stays public.
     #[test]
     fn ut_web_020_classify_local_subnets() {
         let ip = |s: &str| s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
@@ -615,6 +658,8 @@ pub(crate) mod tests {
             (ip("81.2.69.10"), 24),
             (ip("192.168.1.5"), 24),
             (ip("2a01:4f8:9::1"), 0),
+            // DHCPv6 gives an address with no subnet.
+            (ip("2a02:810:0:4210::5"), 128),
         ];
         let c = |s: &str| classify(ip(s), &local);
         for s in [
@@ -634,12 +679,60 @@ pub(crate) mod tests {
             "81.2.69.1",
             "::ffff:81.2.69.1",
             "192.168.1.1",
+            "2a01:4f8:1:3::1",
+            "2a01:4f8:1:ff::1",
+            "2a02:810:0:4210::1",
+            "2a02:810:0:4200::1",
+            "2a02:810:0:42ff::1",
         ] {
             assert_eq!(c(s), Class::Private, "{s}");
         }
-        for s in ["2a01:4f8:1:3::1", "2606:4700::1111", "81.2.70.1", "8.8.8.8"] {
+        for s in [
+            "2a01:4f8:1:100::1",
+            "2a02:810:0:4300::1",
+            "2a02:810:0:41ff::1",
+            "2606:4700::1111",
+            "81.2.70.1",
+            "8.8.8.8",
+        ] {
             assert_eq!(c(s), Class::Public, "{s}");
         }
+    }
+
+    /// UT-WEB-020: a NAT64 or 6to4 address is compared with the interfaces as it is and as its IPv4 address.
+    #[test]
+    fn ut_web_020_classify_embedded_ipv4_on_an_interface() {
+        let ip = |s: &str| s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let local = [
+            (ip("2002:5102:450a::1"), 64),
+            (ip("64:ff9b::808:808"), 120),
+            (ip("9.9.9.9"), 24),
+        ];
+        for (s, want) in [
+            ("2002:5102:450a::1", Class::Refused),
+            ("2002:5102:450a::2", Class::Private),
+            ("2002:5102:450a:1::1", Class::Private),
+            ("2002:5102:450a:100::1", Class::Public),
+            ("64:ff9b::808:808", Class::Refused),
+            ("64:ff9b::808:809", Class::Private),
+            ("64:ff9b::101:101", Class::Public),
+            // The IPv4 address in it is an address of this PC, or in its subnet.
+            ("2002:909:909::5", Class::Refused),
+            ("2002:909:901::5", Class::Private),
+            ("64:ff9b::909:909", Class::Refused),
+            ("64:ff9b::909:901", Class::Private),
+        ] {
+            assert_eq!(classify(ip(s), &local), want, "{s}");
+        }
+    }
+
+    /// Without the interface list, no address passes: an address of this PC is not known.
+    #[test]
+    fn ut_web_020_no_interface_list_refuses() {
+        let ip = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+        assert_eq!(classify_with(ip, Ok(Vec::new())), Class::Public);
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(classify_with(ip, Err(e)), Class::Refused);
     }
 
     #[test]
@@ -936,7 +1029,7 @@ pub(crate) mod tests {
 
     async fn go(f: &Fetcher, it: &WebItem) -> Result<(StatusCode, WebUrl), FetchError> {
         let private = f.page_is_private(it.page.as_ref());
-        let (r, u) = f.get(it, &it.url, None, private).await?;
+        let (r, u, _) = f.get(it, &it.url, None, private).await?;
         Ok((r.status(), u))
     }
 
@@ -1107,6 +1200,40 @@ pub(crate) mod tests {
             lan.heads().len(),
             n,
             "the home-network server got a request"
+        );
+        // A page on the home network: the server that sends the redirect must be on the home network too.
+        let mix = Server::start(None, move |path| {
+            let to = match path {
+                "/home" => format!("http://{l}/v"),
+                "/away" => format!("http://{p}/v"),
+                _ => return (200, String::new()),
+            };
+            (302, format!("Location: {to}\r\n"))
+        })
+        .await?;
+        let m = mix.addr;
+        let fm = fetcher(
+            RootCertStore::empty(),
+            &names,
+            &[(l, Class::Private), (m, Class::Private), (p, Class::Public)],
+        );
+        let video = |to: String| item(&to, Some(page_lan.as_str()));
+        let r = go(&fm, &video(format!("http://{m}/home"))).await?;
+        assert_eq!(r.0, StatusCode::OK, "a redirect in the home network");
+        let n = lan.heads().len();
+        for to in [
+            format!("http://pub.test:{}/v", p.port()),
+            // From the home network to the public server, and back.
+            format!("http://{m}/away"),
+        ] {
+            let r = go(&fm, &video(to.clone())).await;
+            assert!(matches!(r, Err(FetchError::Refused(_))), "{to}: {r:?}");
+        }
+        assert_eq!(public.heads().len(), 3, "the control: the public server");
+        assert_eq!(
+            lan.heads().len(),
+            n,
+            "a public server led to the home network"
         );
         // A loopback page gives no home-network right.
         let fl = fetcher(

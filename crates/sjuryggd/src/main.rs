@@ -144,16 +144,15 @@ async fn run() -> Result<(), String> {
     }
 
     let (tx, mut rx) = mpsc::channel(discovery::QUEUE);
-    let _discovery = discovery::start(tx)?;
+    discovery::start(tx)?;
     #[cfg(unix)]
     let calls = sjurygg_dbus::zbus::MessageStream::from(&conn);
     let idle = dbus_api::idle_exit(calls, shared.clone(), IDLE_LIMIT, dbus_api::exe_replaced);
     tokio::pin!(idle);
     loop {
         tokio::select! {
-            ev = rx.recv() => {
-                // The discovery tasks ended: no daemon without discovery.
-                let ev = ev.ok_or("discovery stopped")?;
+            // Without discovery the queue is closed, and only the idle exit runs.
+            Some(ev) = rx.recv() => {
                 if on_discovery(&shared, ev) {
                     dbus_api::emit_devices_changed(&shared.peers).await;
                 }
@@ -238,7 +237,9 @@ fn on_discovery(shared: &dbus_api::Shared, ev: discovery::Event) -> bool {
         // when a flood makes that slow.
         discovery::Event::Up(d) => devices::on_lan(d, &devices::lan())
             .is_some_and(|d| dbus_api::lock(&shared.registry).upsert(d)),
-        discovery::Event::Down(id) => dbus_api::lock(&shared.registry).remove_discovered(&id),
+        discovery::Event::Down(instance) => {
+            dbus_api::lock(&shared.registry).remove_discovered(&instance)
+        }
     }
 }
 

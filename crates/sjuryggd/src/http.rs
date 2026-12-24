@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -28,9 +29,15 @@ const TOKEN_BYTES: usize = 16;
 /// A client must send its request headers in this time.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A response in progress of a revoked item ends after this time. Not at once: the device still plays the item before
+/// while the daemon probes and converts the next one. A playback error in that time can count as an error of the next one.
+const CUT_AFTER: Duration = Duration::from_secs(10);
+
 struct Item {
     session: u64,
     source: Source,
+    /// Each response of the item holds a receiver. The drop of the item ends them ([`finish`]).
+    alive: watch::Sender<()>,
 }
 
 enum Source {
@@ -45,6 +52,8 @@ enum Source {
     Hls(PathBuf, Option<Arc<crate::transcode::Vod>>),
     /// A web video: each request goes through the relay (REQ-WEB-010).
     Web(Arc<crate::webrelay::Relay>),
+    /// [`HttpSession::revoke`]: a new request gets 404. The item stays until its responses end.
+    Revoked,
 }
 
 struct Listener {
@@ -97,6 +106,8 @@ pub struct Http {
     /// 0 picks a free port (tests only).
     port: u16,
     header_timeout: Duration,
+    /// [`CUT_AFTER`], or less in a test.
+    cut_after: Duration,
 }
 
 /// The time of the last body data that the server sent for a session (REQ-CST-008).
@@ -162,13 +173,16 @@ impl Http {
             opening: Arc::default(),
             port,
             header_timeout: HEADER_TIMEOUT,
+            cut_after: CUT_AFTER,
         }
     }
 
     /// The number of published items, for tests.
     #[cfg(all(test, feature = "it"))]
     pub(crate) fn item_count(&self) -> usize {
-        self.lock().items.len()
+        let inner = self.lock();
+        let live = |i: &&Item| !matches!(i.source, Source::Revoked);
+        inner.items.values().filter(live).count()
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -258,6 +272,7 @@ impl HttpSession {
         let item = Item {
             session: self.id,
             source,
+            alive: watch::Sender::new(()),
         };
         self.http.lock().items.insert(token.clone(), item);
         Ok(HttpItem {
@@ -287,9 +302,16 @@ impl HttpSession {
     }
 
     /// A new request for the item gets 404 after this call, and the server closes its file. A response that is in
-    /// progress has its own open file and runs to its end.
+    /// progress has its own open file. It ends after [`CUT_AFTER`], or with the session.
     pub fn revoke(&self, p: &HttpItem) {
-        self.http.lock().items.remove(&p.token);
+        if let Some(i) = self.http.lock().items.get_mut(&p.token) {
+            i.source = Source::Revoked;
+        }
+        let (http, token) = (self.http.clone(), p.token.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(http.cut_after).await;
+            http.lock().items.remove(&token);
+        });
     }
 }
 
@@ -510,6 +532,7 @@ fn status(code: StatusCode) -> Response {
 
 async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
     let activity;
+    let alive;
     let mut web = None;
     let mut list = None;
     let found = {
@@ -533,6 +556,7 @@ async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
         activity = item
             .and_then(|i| inner.sessions.get(&i.session))
             .map(|s| s.2.clone());
+        alive = item.map(|i| i.alive.subscribe());
         item.and_then(|i| match (&i.source, name) {
             // /proc/self/fd/<n> opens the same file again, not the path. `file` stays alive until ServeFile
             // has opened it.
@@ -556,7 +580,11 @@ async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
         })
     };
     if let Some((relay, name)) = web {
-        return finish(relay.serve(name.as_deref(), req.headers()).await, activity);
+        return finish(
+            relay.serve(name.as_deref(), req.headers()).await,
+            activity,
+            alive,
+        );
     }
     if let Some((path, vod)) = list {
         // VOD: the playlist of the daemon. Live: the playlist of ffmpeg, made again from an allow list.
@@ -568,7 +596,7 @@ async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
             },
         };
         log_first_playlist(&path, &text);
-        return finish(playlist(req.method(), text), activity);
+        return finish(playlist(req.method(), text), activity, alive);
     }
     let Some((mut path, mut file, mime, wait)) = found else {
         return status(StatusCode::NOT_FOUND);
@@ -597,7 +625,7 @@ async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
     // ServeFile answers GET and HEAD with Range support (REQ-NET-001).
     let Ok(res) = ServeFile::new(path).oneshot(req).await;
     drop(file);
-    let mut res = finish(res.map(Body::new), activity);
+    let mut res = finish(res.map(Body::new), activity, alive);
     if res.status().is_success()
         && let Ok(v) = HeaderValue::from_str(&mime)
     {
@@ -608,21 +636,41 @@ async fn serve(http: &Http, peer: IpAddr, req: Request<Body>) -> Response {
 
 /// The end of each answer with a body, of a file and of the relay. CORS for the receiver, and `nosniff`:
 /// the receiver uses the type of the server, never a type it guesses from the bytes. REQ-CST-008: each body frame
-/// that hyper takes for the socket is data for the device, except a playlist of the web relay.
-fn finish(res: Response, activity: Option<Activity>) -> Response {
-    use http_body_util::BodyExt;
+/// that hyper takes for the socket is data for the device, except a playlist of the web relay. The body ends with an
+/// error, which closes the connection, when the item of `alive` is dropped.
+fn finish(
+    res: Response,
+    activity: Option<Activity>,
+    alive: Option<watch::Receiver<()>>,
+) -> Response {
+    use axum::body::HttpBody;
+    use http_body_util::{BodyExt, StreamBody};
     let activity = activity.filter(|_| {
         res.extensions()
             .get::<crate::webrelay::NotVideoData>()
             .is_none()
     });
     let mut res = res.map(|b| {
-        Body::new(b.map_frame(move |f| {
+        let b = b.map_frame(move |f| {
             if let Some(a) = &activity {
                 *a.lock().unwrap_or_else(PoisonError::into_inner) = tokio::time::Instant::now();
             }
             f
-        }))
+        });
+        // An empty body stays empty: a stream does not know its end before the first read.
+        let Some(alive) = alive.filter(|_| !b.is_end_stream()) else {
+            return Body::new(b);
+        };
+        let frames = futures_util::stream::unfold((b, alive), |(mut b, mut alive)| async move {
+            let f = tokio::select! {
+                biased;
+                // Nothing is sent: only the drop of the sender ends the wait.
+                _ = alive.changed() => Err(axum::Error::new("the item is revoked")),
+                f = b.frame() => f?,
+            };
+            Some((f, (b, alive)))
+        });
+        Body::new(StreamBody::new(frames))
     });
     let h = res.headers_mut();
     h.insert(
@@ -1174,6 +1222,83 @@ pub(crate) mod tests {
             .await
             .map_err(|_| io::Error::other("the connection stays open"))?;
         assert!(total < LEN, "the whole file came: {total}");
+        Ok(())
+    }
+
+    const BIG: u64 = 256 << 20;
+
+    /// Starts to read the item `p` of `BIG` bytes. The answer goes on.
+    async fn begin(p: &HttpItem) -> io::Result<tokio::net::TcpStream> {
+        let rest = &p.url["http://".len()..];
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let mut c = tokio::net::TcpStream::connect(host).await?;
+        c.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await?;
+        c.read_exact(&mut [0u8; 64 << 10]).await?;
+        Ok(c)
+    }
+
+    /// The bytes that still come until the connection ends.
+    async fn rest(mut c: tokio::net::TcpStream) -> io::Result<u64> {
+        let mut total = 0;
+        let mut buf = vec![0u8; 1 << 20];
+        let read = async {
+            while let Ok(n @ 1..) = c.read(&mut buf).await {
+                total += n as u64;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .map_err(|_| io::Error::other("the connection stays open"))?;
+        Ok(total + (64 << 10))
+    }
+
+    /// B2: the end of a session cuts its responses in progress, also while another session keeps the listener open, and
+    /// also a response of an item that was revoked before.
+    #[tokio::test]
+    async fn b2_response_in_progress_ends_with_its_session() -> io::Result<()> {
+        let f = tempfile::NamedTempFile::new()?;
+        f.as_file().set_len(BIG)?;
+        let http = Http::new(0);
+        let (s, other) = (http.open(LOCAL).await?, http.open(LOCAL).await?);
+        let (p, before) = (
+            s.publish(f.reopen()?, "video/mp4")?,
+            s.publish(f.reopen()?, "video/mp4")?,
+        );
+        let kept = other.publish(f.reopen()?, "video/mp4")?;
+        let (a, b, c) = (begin(&p).await?, begin(&before).await?, begin(&kept).await?);
+        s.revoke(&before);
+        drop(s);
+        for (what, r) in [
+            ("the item", rest(a).await?),
+            ("the item before", rest(b).await?),
+        ] {
+            assert!(r < BIG, "{what}: the whole file came");
+        }
+        assert!(rest(c).await? > BIG, "the other session lost its response");
+        Ok(())
+    }
+
+    /// B2: a response in progress of a revoked item ends after `cut_after`. Until then it goes on, so that the device
+    /// can play the item before while the next one loads.
+    #[tokio::test]
+    async fn b2_response_in_progress_ends_after_a_revoke() -> io::Result<()> {
+        let f = tempfile::NamedTempFile::new()?;
+        f.as_file().set_len(BIG)?;
+        for (cut_after, whole) in [(Duration::ZERO, false), (Duration::from_secs(600), true)] {
+            let http = Http {
+                cut_after,
+                ..Http::new(0)
+            };
+            let s = http.open(LOCAL).await?;
+            let p = s.publish(f.reopen()?, "video/mp4")?;
+            let c = begin(&p).await?;
+            s.revoke(&p);
+            assert_eq!(get(LOCAL, &p.url, "").await?.0, 404, "a new request");
+            assert_eq!(rest(c).await? > BIG, whole, "{cut_after:?}");
+        }
         Ok(())
     }
 

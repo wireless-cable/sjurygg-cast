@@ -3,8 +3,8 @@
 //! fetched, checked and rewritten: each URI in it becomes a name `u<n>` under the same token, and the daemon keeps
 //! the absolute URL of each name. `ffmpeg` never sees a web URL.
 //!
-//! A body is a playlist when its first bytes are `#EXTM3U`, whatever its type and its name say: the
-//! receiver never gets a playlist that the relay did not rewrite.
+//! A body is a playlist when its first characters are `#EXTM3U`, also in UTF-16 or UTF-32 with a byte order
+//! mark, whatever its type and its name say: the receiver never gets a playlist that the relay did not rewrite.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +30,7 @@ const IDLE: Duration = Duration::from_secs(30);
 /// The bytes that the relay reads before it decides if a body is a playlist.
 const SNIFF: usize = 64;
 /// The most names of one item, and the most bytes of their URLs. A live playlist adds names; each
-/// URL gets one name only.
+/// URL gets at most four names (see [`Names`]).
 const MAX_NAMES: usize = 200_000;
 const MAX_NAME_BYTES: usize = 16 * 1024 * 1024;
 /// The most lines of one playlist.
@@ -52,7 +52,7 @@ const PASS: [header::HeaderName; 3] = [
 pub struct Relay {
     item: Arc<WebItem>,
     fetcher: Arc<Fetcher>,
-    /// REQ-WEB-020, from the page URL, once for the item.
+    /// REQ-WEB-020, from the page URL, once for the item: the right of the item URL to a private address.
     private: bool,
     /// Shared with the playlist rewrite, which runs in `spawn_blocking`.
     names: Arc<Mutex<Names>>,
@@ -68,12 +68,16 @@ pub type LastFail = Arc<Mutex<Option<String>>>;
 #[derive(Clone, Copy)]
 struct Upstream(u16);
 
-/// Each checked URL is kept once: the key of the index is a clone of its `Uri`, which shares the bytes.
+/// Each checked URL is kept once for its use as a playlist and once for all other uses: a variant or a rendition
+/// always has a `.m3u8` name, also when the URL was a key or a segment before. It is also kept once for each right to a
+/// private address (REQ-WEB-020): a name has the right of the playlists that it is in, and another playlist cannot
+/// change it. The key of the index has a clone of the `Uri`, which shares the bytes, `true` for a playlist, and the
+/// right.
 #[derive(Default)]
 struct Names {
-    /// Each URL with the ending of its name, from its first use.
-    urls: Vec<(WebUrl, Ext)>,
-    index: HashMap<hyper::Uri, usize>,
+    /// Each URL with the ending of its name, from the first use of its kind, and its right to a private address.
+    urls: Vec<(WebUrl, Ext, bool)>,
+    index: HashMap<(hyper::Uri, bool, bool), usize>,
     bytes: usize,
 }
 
@@ -107,9 +111,34 @@ fn skip_start(mut b: &[u8]) -> &[u8] {
     }
 }
 
+/// The text of `b` in UTF-8 when it starts with a UTF-16 byte order mark: a player that reads a playlist as web text
+/// decodes it. NUL characters go, so this reads UTF-32 too.
+fn wide_text(b: &[u8]) -> Option<String> {
+    let unit = match b {
+        [0xFF, 0xFE, ..] => u16::from_le_bytes,
+        [0xFE, 0xFF, ..] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let units = b[2..].as_chunks().0.iter().map(|c| unit(*c));
+    Some(
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .filter(|&c| c != '\0')
+            .collect(),
+    )
+}
+
 /// Is `start` the start of a playlist? `None`: more bytes are necessary. `ended`: the body has no more bytes.
+/// A UTF-16 byte order mark alone does not make a playlist: MPEG audio, a key, an encrypted segment and a range of a
+/// file can start with the same two bytes.
 fn decide(start: &[u8], ended: bool) -> Option<bool> {
     let r = skip_start(start);
+    // The first byte of a mark.
+    if !ended && matches!(r, [0xFF | 0xFE]) {
+        return None;
+    }
+    let wide = wide_text(r);
+    let r = wide.as_ref().map_or(r, |t| skip_start(t.as_bytes()));
     // The start of a character that the next bytes complete: it can be white space or a BOM.
     if !ended
         && std::str::from_utf8(r).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
@@ -146,7 +175,8 @@ fn part_type(b: &[u8]) -> &'static str {
 }
 
 /// Reads until [`decide`] knows, and a body that is not a playlist has [`TYPE_BYTES`] bytes or ends. When the
-/// first [`SNIFF`] bytes do not decide, the body counts as a playlist: the playlist check then refuses it.
+/// first [`SNIFF`] bytes do not decide, the body counts as a playlist: the playlist check then refuses it. Blank bytes
+/// with a NUL are media (silence, padding): NUL is not white space for a player, so it does not skip them.
 async fn sniff(mut body: Incoming) -> Result<Sniffed, &'static str> {
     let mut start = Vec::new();
     loop {
@@ -158,10 +188,11 @@ async fn sniff(mut body: Incoming) -> Result<Sniffed, &'static str> {
             });
         }
         if start.len() >= SNIFF {
+            let media = start.contains(&0) && start.iter().all(|&b| b <= 0x20);
             return Ok(Sniffed {
                 start,
                 rest: Some(body),
-                playlist: true,
+                playlist: !media,
             });
         }
         match next_data(&mut body).await? {
@@ -337,9 +368,12 @@ impl Relay {
         }
     }
 
-    fn url_of(&self, name: Option<&str>) -> Option<WebUrl> {
+    /// The URL of a name, and its right to a private address.
+    fn url_of(&self, name: Option<&str>) -> Option<(WebUrl, bool)> {
         match (self.item.kind, name) {
-            (Kind::File, None) | (Kind::Hls, Some(PLAYLIST)) => Some(self.item.url.clone()),
+            (Kind::File, None) | (Kind::Hls, Some(PLAYLIST)) => {
+                Some((self.item.url.clone(), self.private))
+            }
             (Kind::Hls, Some(n)) => {
                 let (i, ext) = index(n)?;
                 let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
@@ -347,8 +381,8 @@ impl Relay {
                 names
                     .urls
                     .get(i)
-                    .filter(|(_, e)| *e == ext)
-                    .map(|(u, _)| u.clone())
+                    .filter(|(_, e, _)| *e == ext)
+                    .map(|(u, _, private)| (u.clone(), *private))
             }
             _ => None,
         }
@@ -356,7 +390,7 @@ impl Relay {
 
     #[cfg(test)]
     fn name_of(&self, url: WebUrl) -> Option<String> {
-        name_in(&self.names, url, Ext::Key)
+        name_in(&self.names, url, Ext::Key, self.private)
     }
 
     /// Answers one request of the receiver. `name`: the part after the token.
@@ -382,18 +416,14 @@ impl Relay {
     }
 
     async fn answer(&self, name: Option<&str>, req: &HeaderMap) -> Response {
-        let Some(url) = self.url_of(name) else {
+        let Some((url, private)) = self.url_of(name) else {
             return plain(StatusCode::NOT_FOUND);
         };
         // Only one plain byte range passes; the receiver gives no other header to the web server.
         let range = req
             .get(header::RANGE)
             .filter(|r| r.to_str().is_ok_and(plain_range));
-        let (res, at) = match self
-            .fetcher
-            .get(&self.item, &url, range, self.private)
-            .await
-        {
+        let (res, at, private) = match self.fetcher.get(&self.item, &url, range, private).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::info!("web relay: the fetch failed: {}", e.reason());
@@ -429,7 +459,7 @@ impl Relay {
         };
         if body.playlist {
             if self.item.kind == Kind::Hls && code == StatusCode::OK {
-                return self.playlist(body, &at).await;
+                return self.playlist(body, &at, private).await;
             }
             const E: &str = "a playlist where a file or a part of one was asked for";
             tracing::info!("web relay: {E}");
@@ -460,7 +490,8 @@ impl Relay {
             .unwrap_or_else(|_| fail(StatusCode::BAD_GATEWAY, "the answer did not build"))
     }
 
-    async fn playlist(&self, mut body: Sniffed, at: &WebUrl) -> Response {
+    /// `at`: the URL that gave the playlist. `private`: the right of its URIs to a private address.
+    async fn playlist(&self, mut body: Sniffed, at: &WebUrl, private: bool) -> Response {
         let all = tokio::time::timeout(PLAYLIST_TIME, async {
             let mut all = std::mem::take(&mut body.start);
             if let Some(mut rest) = body.rest.take() {
@@ -484,7 +515,7 @@ impl Relay {
                 return Err("the body does not start with #EXTM3U");
             }
             let text = std::str::from_utf8(b).map_err(|_| "the playlist is not UTF-8")?;
-            rewrite_in(&item, &names, text, &at)
+            rewrite_in(&item, &names, text, &at, private)
         })
         .await
         .unwrap_or(Err("the playlist rewrite failed"));
@@ -513,13 +544,14 @@ impl Relay {
     /// strict, more than [`MAX_LINES`] lines, too many names, or a `//` in the new playlist.
     #[cfg(test)]
     fn rewrite(&self, text: &str, at: &WebUrl) -> Result<String, &'static str> {
-        rewrite_in(&self.item, &self.names, text, at)
+        rewrite_in(&self.item, &self.names, text, at, self.private)
     }
 }
 
-fn name_in(names: &Mutex<Names>, url: WebUrl, ext: Ext) -> Option<String> {
+fn name_in(names: &Mutex<Names>, url: WebUrl, ext: Ext, private: bool) -> Option<String> {
     let mut n = names.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(&i) = n.index.get(&url.uri) {
+    let key = (url.uri.clone(), ext == Ext::M3u8, private);
+    if let Some(&i) = n.index.get(&key) {
         return Some(format!("u{i}{}", n.urls[i].1.suffix()));
     }
     let len = url.uri.to_string().len() + url.host.len();
@@ -528,8 +560,8 @@ fn name_in(names: &Mutex<Names>, url: WebUrl, ext: Ext) -> Option<String> {
     }
     let i = n.urls.len();
     n.bytes += len;
-    n.index.insert(url.uri.clone(), i);
-    n.urls.push((url, ext));
+    n.index.insert(key, i);
+    n.urls.push((url, ext, private));
     Some(format!("u{i}{}", ext.suffix()))
 }
 
@@ -539,6 +571,7 @@ fn rewrite_in(
     names: &Mutex<Names>,
     text: &str,
     at: &WebUrl,
+    private: bool,
 ) -> Result<String, &'static str> {
     let mut out = String::with_capacity(text.len());
     let lines = || text.split(['\n', '\r']).filter(|l| !l.trim().is_empty());
@@ -551,12 +584,12 @@ fn rewrite_in(
             Ok(u) if item.url.https && !u.https => Ok("x".into()),
             Ok(u) => {
                 let ext = ext.unwrap_or_else(|| Ext::segment(&u, map));
-                name_in(names, u, ext).ok_or("the playlist has too many URIs")
+                name_in(names, u, ext, private).ok_or("the playlist has too many URIs")
             }
             Err(_) => Ok("x".into()),
         }
     };
-    // The URI line after EXT-X-STREAM-INF is a variant playlist.
+    // The next URI line after EXT-X-STREAM-INF is a variant playlist, also with other tags between them.
     let mut variant = false;
     let lines = lines();
     for (n, line) in lines.enumerate() {
@@ -575,7 +608,7 @@ fn rewrite_in(
         let l = line.trim();
         if let Some(t) = l.strip_prefix('#') {
             if let Some(t) = tag(t, &name)? {
-                variant = t.starts_with("#EXT-X-STREAM-INF:");
+                variant |= t.starts_with("#EXT-X-STREAM-INF:");
                 out.push_str(&t);
                 out.push('\n');
             }
@@ -1315,6 +1348,217 @@ mod tests {
         }
         let res = r.serve(Some("u6.m3u8"), &HeaderMap::new()).await;
         assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        Ok(())
+    }
+
+    /// `s` in UTF-16 or UTF-32, little or big endian, with a byte order mark.
+    fn wide(s: &str, bytes: usize, little: bool) -> Vec<u8> {
+        format!("\u{feff}{s}")
+            .chars()
+            .flat_map(|c| {
+                let mut b = u32::from(c).to_be_bytes()[4 - bytes..].to_vec();
+                if little {
+                    b.reverse();
+                }
+                b
+            })
+            .collect()
+    }
+
+    /// A URL that is first a key or a segment and then a variant or a rendition has a second name with `.m3u8`, which
+    /// counts for the limits. A UTF-16 playlist gives 502 under each name.
+    #[tokio::test]
+    async fn a_playlist_use_has_its_own_name() -> R {
+        let evil = wide("#EXTM3U\n#EXTINF:4,\nhttp://192.168.0.1/a.ts\n", 2, true);
+        let top = "#EXTM3U\n#EXT-X-KEY:METHOD=NONE,URI=\"/a\"\n#EXT-X-STREAM-INF:BANDWIDTH=1\n/a\n\
+                   #EXTINF:4,\n/b\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"/b\",NAME=\"b\"\n\
+                   #EXT-X-STREAM-INF:BANDWIDTH=2\n/a\n#EXTINF:4,\n/b\n";
+        let s = bodies(vec![
+            ("/m", 200, top.into()),
+            ("/a", 200, evil.clone()),
+            ("/b", 200, evil),
+        ])
+        .await?;
+        let r = relay(&format!("http://{}/m", s.addr), "hls", &[s.addr]).await;
+        assert_eq!(
+            body(r.serve(Some(PLAYLIST), &HeaderMap::new()).await).await?,
+            "#EXTM3U\n#EXT-X-KEY:METHOD=NONE,URI=\"u0\"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nu1.m3u8\n\
+             #EXTINF:4,\nu2.ts\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"u3.m3u8\",NAME=\"b\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2\nu1.m3u8\n#EXTINF:4,\nu2.ts\n"
+        );
+        {
+            let n = r.names.lock().unwrap_or_else(PoisonError::into_inner);
+            let len = |(u, ..): &(WebUrl, Ext, bool)| u.uri.to_string().len() + u.host.len();
+            assert_eq!(n.urls.len(), 4);
+            assert_eq!(n.bytes, n.urls.iter().map(len).sum::<usize>());
+        }
+        for n in ["u0", "u1.m3u8", "u2.ts", "u3.m3u8"] {
+            let res = r.serve(Some(n), &HeaderMap::new()).await;
+            assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{n}");
+        }
+        Ok(())
+    }
+
+    /// UT-WEB-020: the page is on a home network. A name gets the right to a private address only from a playlist of a
+    /// private server: the server after the redirects. The same URL from a private and from a public playlist has two
+    /// names.
+    #[tokio::test]
+    async fn ut_web_020_a_public_playlist_gives_no_private_name() -> R {
+        let seg = b"\x47segment".to_vec();
+        let lan = bodies(vec![("/s.ts", 200, seg)]).await?;
+        let l = lan.addr;
+        let public = Server::start_full(
+            None,
+            Box::new(move |_, _| {
+                let text = format!("#EXTM3U\n#EXTINF:4,\nhttp://{l}/s.ts\n");
+                (200, String::new(), text.into_bytes())
+            }),
+        )
+        .await?;
+        let p = public.addr;
+        let home = Server::start_full(
+            None,
+            Box::new(move |path, _| match path {
+                "/m" => {
+                    let text = format!(
+                        "#EXTM3U\n#EXTINF:4,\nhttp://{l}/s.ts\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://{p}/v\n\
+                         #EXT-X-STREAM-INF:BANDWIDTH=2\n/moved\n"
+                    );
+                    (200, String::new(), text.into_bytes())
+                }
+                _ => (302, format!("Location: http://{p}/v\r\n"), Vec::new()),
+            }),
+        )
+        .await?;
+        let h = home.addr;
+        let relay = |url: String| {
+            let page = zbus::Variant::from(format!("http://{h}/watch"));
+            let o = HashMap::from([("page_url".to_owned(), page.try_into()?)]);
+            let item = crate::weburl::check(&url, "hls", HashMap::new(), o)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            let classes = [(l, Class::Private), (h, Class::Private), (p, Class::Public)];
+            let f = crate::webfetch::tests::fetcher(RootCertStore::empty(), &[], &classes);
+            Ok::<_, zbus::Error>(Relay::new(Arc::new(item), Arc::new(f)))
+        };
+        let none = HeaderMap::new();
+        let r = relay(format!("http://{h}/m"))?;
+        assert_eq!(
+            body(r.serve(Some(PLAYLIST), &none).await).await?,
+            "#EXTM3U\n#EXTINF:4,\nu0.ts\n#EXT-X-STREAM-INF:BANDWIDTH=1\nu1.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2\nu2.m3u8\n"
+        );
+        // The public playlist, direct and through a redirect of the private server.
+        for n in ["u1.m3u8", "u2.m3u8"] {
+            assert_eq!(
+                body(r.serve(Some(n), &none).await).await?,
+                "#EXTM3U\n#EXTINF:4,\nu3.ts\n",
+                "{n}"
+            );
+        }
+        let refused = r.serve(Some("u3.ts"), &none).await;
+        assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+        assert!(lan.heads().is_empty(), "the public playlist led to it");
+        // The control: the name of the private playlist still has the right.
+        let res = r.serve(Some("u0.ts"), &none).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(lan.heads().len(), 1);
+        // The first playlist is on the public server.
+        let r = relay(format!("http://{p}/v"))?;
+        assert_eq!(
+            body(r.serve(Some(PLAYLIST), &none).await).await?,
+            "#EXTM3U\n#EXTINF:4,\nu0.ts\n"
+        );
+        let refused = r.serve(Some("u0.ts"), &none).await;
+        assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(lan.heads().len(), 1);
+        Ok(())
+    }
+
+    /// The variant line gets `.m3u8` also when another kept tag is between it and its `EXT-X-STREAM-INF`. The line after
+    /// it is a segment again.
+    #[tokio::test]
+    async fn a_tag_before_the_variant_line_changes_nothing() -> R {
+        let r = relay("http://127.0.0.1:8080/m.m3u8", "hls", &[]).await;
+        let text =
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n#EXT-X-VERSION:3\n#x\n/v\n#EXTINF:4,\n/s\n";
+        assert_eq!(
+            r.rewrite(text, &check_url("http://127.0.0.1:8080/m.m3u8")?)?,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n#EXT-X-VERSION:3\nu0.m3u8\n#EXTINF:4,\nu1.ts\n"
+        );
+        Ok(())
+    }
+
+    /// A blank start of 64 bytes or more that a player skips counts as a playlist, also when `#EXTM3U` comes in a later
+    /// part. A blank start with a NUL is a playlist only when `#EXTM3U` comes in the same part: a player does not skip a
+    /// NUL, so a later `#EXTM3U` passes as media.
+    #[tokio::test]
+    async fn a_long_blank_start_is_a_playlist() -> R {
+        let pl = b"#EXTM3U\n#EXTINF:4,\nhttp://192.168.0.1/a.ts\n";
+        let forms = [
+            ("/space", split(&[&[b' '; 64][..], pl])),
+            ("/lines", split(&[&b"\r\n".repeat(40)[..], pl])),
+            ("/u3000", split(&["\u{3000}".repeat(30).as_bytes(), pl])),
+            (
+                "/wide",
+                split(&[&wide(&" ".repeat(40), 2, true)[..], b"#\0E\0X\0"]),
+            ),
+            ("/nul", [&[0; 80][..], pl].concat()),
+        ];
+        let s = bodies(forms.iter().map(|(p, b)| (*p, 200, b.clone())).collect()).await?;
+        for (p, _) in forms {
+            let r = relay(&format!("http://{}{p}", s.addr), "file", &[s.addr]).await;
+            let res = r.serve(None, &HeaderMap::new()).await;
+            assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{p}");
+        }
+        // `#EXTM3U` in a later part, after NUL bytes: no player finds it there.
+        let nul = split(&[&[0; 80][..], pl]);
+        let s = bodies(vec![("/nul", 200, nul)]).await?;
+        let r = relay(&format!("http://{}/nul", s.addr), "file", &[s.addr]).await;
+        let res = r.serve(None, &HeaderMap::new()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let want = [&[0; 80][..], pl].concat();
+        assert_eq!(res.into_body().collect().await?.to_bytes(), want);
+        Ok(())
+    }
+
+    /// A playlist in UTF-16 or UTF-32 with a byte order mark is a playlist, from each number of first bytes.
+    #[test]
+    fn wide_playlists_are_playlists() {
+        for (bytes, little) in [(2, true), (2, false), (4, true), (4, false)] {
+            for prefix in ["", " \n", "\u{3000}\u{feff}"] {
+                let b = wide(&format!("{prefix}#EXTM3U\n"), bytes, little);
+                assert_eq!(decide(&b, false), Some(true), "{b:x?}");
+                for n in 0..b.len() {
+                    assert_ne!(decide(&b[..n], false), Some(false), "{:x?}", &b[..n]);
+                }
+            }
+        }
+    }
+
+    /// Media can start with the bytes of a UTF-16 byte order mark: an MPEG audio frame (`FF FE` is layer 1 with a
+    /// CRC), a key, an encrypted segment, or a range from the middle of a file. Silence and padding are blank bytes with
+    /// NUL.
+    #[tokio::test]
+    async fn media_that_starts_like_a_byte_order_mark_passes() -> R {
+        let quiet = [1, 0, 0, 0].repeat(50);
+        let parts: [(&'static str, &[u8]); 6] = [
+            ("/silence", &[0; 200]),
+            ("/quiet", &quiet),
+            ("/mp1", b"\xff\xfe\x44\x00\x12\x34\x33\x33\x22\x22"),
+            ("/mp3", b"\xff\xfb\x90\x64\x00\x0f\xf0\x00\x00\x69"),
+            (
+                "/key",
+                b"\xfe\xff\x23\x9a\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c",
+            ),
+            ("/hash", b"\xff\xfe#\0\x9a\x01\x02\x03\x04\x05"),
+        ];
+        let s = bodies(parts.map(|(p, b)| (p, 206, b.to_vec())).into()).await?;
+        for (p, b) in parts {
+            let r = relay(&format!("http://{}{p}", s.addr), "file", &[s.addr]).await;
+            let res = r.serve(None, &HeaderMap::new()).await;
+            assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{p}");
+            assert_eq!(res.into_body().collect().await?.to_bytes(), b, "{p}");
+        }
         Ok(())
     }
 

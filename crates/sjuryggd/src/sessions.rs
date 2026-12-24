@@ -15,7 +15,9 @@ use castv2::{CastError, IdleReason, PlayerState};
 use sjurygg_core::device::sanitize_device_text;
 use sjurygg_core::plan::Capabilities;
 use sjurygg_core::queue::Queue;
-use sjurygg_core::session::{Effect, Event, PAUSE_INHIBIT_MINUTES, SessionError, State};
+use sjurygg_core::session::{
+    Effect, Event, MAX_ATTEMPTS, PAUSE_INHIBIT_MINUTES, SessionError, State,
+};
 use sjurygg_core::settings::{DeviceLimit, Gpu, ImageAdvance, ImageTransition, Protocol};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -121,6 +123,8 @@ pub struct SessionConfig {
     pub cast: castv2::Config,
     /// Wait before a reconnect, and before connect attempts 2 and 3.
     pub retry_delay: Duration,
+    /// After a connection that lasted this long, the reconnect attempts start again at 1 (REQ-CST-006).
+    pub steady: Duration,
     pub caps: Capabilities,
     pub limit: DeviceLimit,
     pub burn_in: bool,
@@ -147,6 +151,13 @@ pub struct SessionConfig {
 
 /// An IDLE ERROR this long or less before the end of the item counts as its normal end.
 const END_MARGIN: f64 = 10.0;
+
+/// Longer than the 15 s after which a silent device counts as lost (REQ-CST-005): a connection that is dead from its
+/// start is not a steady one.
+const STEADY: Duration = Duration::from_secs(30);
+
+/// The most device errors of one item in the log at info (B4). The receiver selects the text and the rate.
+const MAX_ERRORS_LOGGED: u8 = 5;
 
 /// REQ-CST-022: the image time starts at most this long after the device took the image, also when the device still
 /// reads it.
@@ -238,6 +249,7 @@ impl SessionConfig {
         Self {
             cast: castv2::Config::default(),
             retry_delay: Duration::from_secs(2),
+            steady: STEADY,
             caps,
             limit: DeviceLimit::default(),
             burn_in: false,
@@ -333,10 +345,12 @@ fn actor<B: Backend>(
         queue,
         backend: None,
         connecting: None,
+        connected: (0, Instant::now()),
         position: 0.0,
         play_position: 0.0,
         play_before: 0.0,
         device_error: None,
+        errors_logged: 0,
         web_fail: None,
         duration: None,
         error: None,
@@ -457,6 +471,8 @@ struct Actor<B> {
     queue: Queue<QueueItem>,
     backend: Option<B>,
     connecting: Option<Connecting<B>>,
+    /// The reconnect attempt that made the connection (0: the first connect), and its time.
+    connected: (u8, Instant),
     position: f64,
     /// The position of the last status that was not IDLE: an IDLE status can say 0.
     play_position: f64,
@@ -464,6 +480,8 @@ struct Actor<B> {
     play_before: f64,
     /// The last device error of the current item, for the text of `ItemStopped`.
     device_error: Option<String>,
+    /// The device errors of the current item in the log at info, at most [`MAX_ERRORS_LOGGED`].
+    errors_logged: u8,
     /// The last failure of the relay of a web item: it names the web server, where the receiver says only
     /// "Internal" (sjurygg2go).
     web_fail: Option<crate::webrelay::LastFail>,
@@ -727,7 +745,7 @@ impl<B: Backend> Actor<B> {
                 Event::ItemEnded { .. } if before == State::ItemError => "item_failed",
                 Event::ItemEnded { .. } => "finished",
                 Event::ConnectFailed => "connect_failed",
-                Event::ReconnectFailed => "device_lost",
+                Event::ReconnectFailed | Event::ConnectionLost { .. } => "device_lost",
                 _ => "stopped",
             });
         }
@@ -755,7 +773,7 @@ impl<B: Backend> Actor<B> {
                 .timer_seconds()
                 .map(|n| Instant::now() + Duration::from_secs(u64::from(n)));
         }
-        if e == Event::ConnectionLost
+        if matches!(e, Event::ConnectionLost { .. })
             && let Some(mut b) = self.backend.take()
         {
             b.close().await;
@@ -880,6 +898,11 @@ impl<B: Backend> Actor<B> {
         let e = match r {
             Ok(b) => {
                 self.backend = Some(b);
+                let attempt = match self.state {
+                    State::Reconnecting { attempt } => attempt,
+                    _ => 0,
+                };
+                self.connected = (attempt, Instant::now());
                 if again {
                     Event::Reconnected
                 } else {
@@ -900,6 +923,21 @@ impl<B: Backend> Actor<B> {
         self.pending.push_back(e);
     }
 
+    /// The event of a lost connection. The attempts start again at 1 only after a connection that lasted
+    /// `cfg.steady`: each reconnect loads the item again, with a new probe and a new transcode.
+    fn connection_lost(&mut self) -> Event {
+        let (attempt, since) = self.connected;
+        if since.elapsed() >= self.cfg.steady {
+            return Event::ConnectionLost { attempt: 1 };
+        }
+        if attempt >= MAX_ATTEMPTS {
+            self.reason = Some("the connection closed again after each reconnect".into());
+        }
+        Event::ConnectionLost {
+            attempt: attempt + 1,
+        }
+    }
+
     /// The last failure of the relay of the web item, when there is one. Only for a web item.
     fn web_fail_text(&self) -> Option<String> {
         self.web_fail
@@ -910,6 +948,7 @@ impl<B: Backend> Actor<B> {
     async fn load(&mut self, start: f64) {
         self.position = start;
         (self.play_position, self.play_before, self.device_error) = (start, start, None);
+        self.errors_logged = 0;
         self.web_fail = None;
         self.duration = None;
         (self.buffering, self.stall_deadline) = (None, None);
@@ -1001,7 +1040,8 @@ impl<B: Backend> Actor<B> {
             Ok(()) => {}
             // The connection is gone, not the item.
             Err(Err(CastError::Closed | CastError::Io(_))) => {
-                self.pending.push_back(Event::ConnectionLost);
+                let e = self.connection_lost();
+                self.pending.push_back(e);
             }
             Err(why) => {
                 // REQ-NET-011 on Google Cast: the receiver answers the LOAD only after its fetch. With the port
@@ -1479,16 +1519,23 @@ impl<B: Backend> Actor<B> {
             }
             Some(BackendEvent::Error(why) | BackendEvent::Failed(why)) => {
                 let why = clean(why);
-                // A receiver can send the same error without end: only the first one is logged at info.
+                // A receiver can send errors without end: a repeated one, and all after the first few of an item, are
+                // logged at debug.
                 if self.device_error.as_deref() == Some(why.as_str()) {
                     tracing::debug!("device error: {why}");
-                } else {
+                } else if self.errors_logged < MAX_ERRORS_LOGGED {
+                    self.errors_logged += 1;
                     tracing::info!("device error: {why}");
+                    if self.errors_logged == MAX_ERRORS_LOGGED {
+                        tracing::info!("more device errors of this item are logged at debug");
+                    }
+                } else {
+                    tracing::debug!("device error: {why}");
                 }
                 self.device_error = Some(why);
                 None
             }
-            Some(BackendEvent::Lost) | None => Some(Event::ConnectionLost),
+            Some(BackendEvent::Lost) | None => Some(self.connection_lost()),
         };
         self.pending.extend(e);
     }
@@ -1918,9 +1965,9 @@ pub(crate) mod it {
     /// The text of each log event of the test binary. A global subscriber: with a thread-local one, a test on
     /// another thread can make tracing cache "no subscriber" for a call site.
     #[derive(Clone, Default)]
-    struct Logs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    pub(crate) struct Logs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
-    fn logs() -> &'static Logs {
+    pub(crate) fn logs() -> &'static Logs {
         static LOGS: std::sync::OnceLock<Logs> = std::sync::OnceLock::new();
         LOGS.get_or_init(|| {
             use tracing_subscriber::Layer;
@@ -1937,7 +1984,7 @@ pub(crate) mod it {
 
     impl Logs {
         /// The lines of the calling test only. `#[tokio::test]` runs the session on the thread of the test.
-        fn own(&self) -> String {
+        pub(crate) fn own(&self) -> String {
             let id = format!("{:?} ", std::thread::current().id());
             let l = self.0.lock().map(|l| l.join("\n")).unwrap_or_default();
             l.lines()
@@ -2009,6 +2056,30 @@ pub(crate) mod it {
             .map(|l| l.iter().filter(|t| t.contains("flood41")).count())
             .unwrap_or_default();
         assert_eq!(n, 1);
+        Ok(())
+    }
+
+    /// B4: a receiver that sends a different error each time gives a limited number of info lines for one item.
+    #[tokio::test]
+    async fn b4_changing_device_errors_are_logged_a_few_times() -> io::Result<()> {
+        let logs = logs();
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut s = start(fake.addr()?, media(dir.path(), &["a.mp4"])?);
+        let mut peer = playing(&fake, &mut s).await?;
+        for i in 0..100 {
+            let e = serde_json::json!({"type": "ERROR", "reason": format!("changing{i}")});
+            peer.send(NS_MEDIA, TRANSPORT_ID, "*", e).await?;
+        }
+        // The session reads the events in order: when it is paused, it has read all errors.
+        push(&mut peer, 1, "PAUSED", None).await?;
+        until(&mut s, "Paused", |s| {
+            matches!(s.state, State::Paused { .. })
+        })
+        .await?;
+        let n = logs.own().matches("changing").count();
+        assert_eq!(n, usize::from(MAX_ERRORS_LOGGED));
+        assert_eq!(logs.own().matches("more device errors").count(), 1);
         Ok(())
     }
 
@@ -2458,13 +2529,11 @@ pub(crate) mod it {
     /// at once, not only when the session ends.
     #[tokio::test]
     async fn it_med_021_stop_during_the_conversion_revokes() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let slow = dir.path().join("slow-ffmpeg");
         // No exec: the shell keeps the script path in its command line, and the test sees the start in /proc. The
         // sandbox has no writable path for a mark file.
-        std::fs::write(&slow, "#!/bin/sh\nsleep 20\n")?;
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o700))?;
+        crate::transcode::it::script(&slow, "#!/bin/sh\nsleep 20\n")?;
         let fake = FakeCast::start().await?;
         let http = Http::new(0);
         let files = media(dir.path(), &["a.mp4"])?;
@@ -3065,13 +3134,11 @@ pub(crate) mod it {
     /// timer killed it before the first LOAD).
     #[tokio::test]
     async fn it_med_010_ffmpeg_that_dies_ends_the_item() -> io::Result<()> {
-        use crate::transcode::it::make;
-        use std::os::unix::fs::PermissionsExt;
+        use crate::transcode::it::{make, script};
         let dir = tempfile::tempdir()?;
         // Not named ffmpeg: the kill picks the processes named ffmpeg, not this script.
         let wrapper = dir.path().join("dying-ffmpeg");
-        std::fs::write(&wrapper, "#!/bin/sh\nffmpeg \"$@\"\n")?;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+        script(&wrapper, "#!/bin/sh\nffmpeg \"$@\"\n")?;
         let mut files = Vec::new();
         // 60 s: longer than `SHORT_ITEM`, so ffmpeg reads at the play speed and is still busy at the kill.
         for n in ["a.mkv", "b.mkv"] {
@@ -4225,7 +4292,8 @@ pub(crate) mod it {
     }
 
     /// IT-WEB-020: a page and a video on home network addresses play. A public page with a video on the home
-    /// network fails, also through a redirect or as a URI of a playlist; the home network server gets no request.
+    /// network fails, also through a redirect or as a URI of a playlist; the home network server gets no request. The
+    /// redirect and the playlist of a public server fail from a home page too.
     #[tokio::test]
     async fn it_web_020_home_network_only_from_a_home_page() -> io::Result<()> {
         use crate::webfetch::Class;
@@ -4256,17 +4324,29 @@ pub(crate) mod it {
         .await?;
         assert_eq!(get(LOCAL, &url, "").await?.0, 200, "home page, home video");
         let n = lan.heads().len();
-        for (video, kind, name) in [
-            (format!("http://{l}/v"), "file", None),
-            (format!("http://{w}/r"), "file", None),
-            (format!("http://{w}/m.m3u8"), "hls", Some("u0.ts")),
+        for (page, video, kind, name) in [
+            (&pub_page, format!("http://{l}/v"), "file", None),
+            (&pub_page, format!("http://{w}/r"), "file", None),
+            (
+                &pub_page,
+                format!("http://{w}/m.m3u8"),
+                "hls",
+                Some("u0.ts"),
+            ),
+            (&lan_page, format!("http://{w}/r"), "file", None),
+            (
+                &lan_page,
+                format!("http://{w}/m.m3u8"),
+                "hls",
+                Some("u0.ts"),
+            ),
         ] {
             let (_s, _peer, _, url) = web_cast(
                 &fake,
                 &video,
                 kind,
                 &[],
-                Some(&pub_page),
+                Some(page),
                 web_fetcher(&[], &classes),
             )
             .await?;
@@ -4277,7 +4357,7 @@ pub(crate) mod it {
                 }
                 None => url,
             };
-            assert_eq!(get(LOCAL, &url, "").await?.0, 502, "{video}");
+            assert_eq!(get(LOCAL, &url, "").await?.0, 502, "{page} {video}");
         }
         assert_eq!(
             lan.heads().len(),
@@ -5039,6 +5119,50 @@ pub(crate) mod it {
         Ok(())
     }
 
+    /// B4: a receiver that takes each connection and the LOAD, plays, and closes at once does not get a new load for
+    /// ever: the reconnects count together.
+    #[tokio::test]
+    async fn b4_receiver_that_closes_after_each_load_is_lost() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let mut s = start(fake.addr()?, media(dir.path(), &["a.mp4"])?);
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = loads.clone();
+        let closes = tokio::spawn(async move {
+            while let Ok(mut peer) = accept(&fake).await {
+                if let Ok((m, ..)) = load(&mut peer).await {
+                    n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = peer.reply(&m, media_status(1, "PLAYING", None)).await;
+                }
+            }
+        });
+        let st = until(&mut s, "Failed", |s| s.state.is_terminal()).await?;
+        closes.abort();
+        assert_eq!((st.state, st.end), (State::Failed, Some("device_lost")));
+        assert_eq!(st.error.map(|e| e.kind), Some(SessionError::DeviceLost));
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 4);
+        Ok(())
+    }
+
+    /// REQ-CST-006: after a steady connection the attempts start again, so a long cast goes on after more than 3 lost
+    /// connections.
+    #[tokio::test]
+    async fn it_cst_006_steady_connection_starts_the_count_again() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fake = FakeCast::start().await?;
+        let files = media(dir.path(), &["a.mp4"])?;
+        let mut s = start_with(fake.addr()?, files, Http::new(0), |c| {
+            c.steady = Duration::ZERO;
+        });
+        for _ in 0..5 {
+            let peer = playing(&fake, &mut s).await?;
+            drop(peer);
+            let st = until(&mut s, "Reconnecting", |s| s.state != State::Playing).await?;
+            assert_eq!(st.state, State::Reconnecting { attempt: 1 });
+        }
+        Ok(())
+    }
+
     /// Three failed connects: Failed with "Could not connect".
     #[tokio::test]
     async fn no_device_fails_after_three_attempts() -> io::Result<()> {
@@ -5759,36 +5883,25 @@ pub(crate) mod it {
     /// test breaks ffmpeg before it. A picture that a replaced queue does not hold is dropped.
     #[tokio::test]
     async fn it_cst_022_next_image_is_ready_before_its_turn() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::transcode::it::script;
         let dir = tempfile::tempdir()?;
         let wrapper = dir.path().join("held-ffmpeg");
-        let write = |script: &str| -> io::Result<()> {
-            let test = "[ \"$1\" = starts ] && exit";
-            std::fs::write(&wrapper, format!("#!/bin/sh\n{test}\n{script}\n"))?;
-            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
-            // Another test thread can fork while `write` holds the file open: the child inherits that fd until its
-            // exec, and an exec of the script gets ETXTBSY. Try for that short time, before the session starts it.
-            let mut tries = 0;
-            loop {
-                match std::process::Command::new(&wrapper).arg("starts").status() {
-                    Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                        tries += 1;
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    r => break r.map(|_| ()),
-                }
-            }
-        };
+        let write = |then: &str| script(&wrapper, &format!("#!/bin/sh\n{then}\n"));
         // ffmpeg waits for a last line `#go` in the script, so the test sees that it runs. The sandbox shows the script
         // no other file of the test.
         write("until tail -n 1 \"$0\" | grep -q '^#go'; do sleep 0.02; done\nffmpeg \"$@\"; exit")?;
+        // It runs when the shell has it. The sandbox has the path in its command line too, but before the exec: a write
+        // then fails with ETXTBSY, or the exec does.
         let runs = async |want: bool| {
             let name = wrapper.as_os_str().as_encoded_bytes();
+            let shell = [b"/bin/sh\0", name].concat();
             let wait = async {
                 loop {
                     let found = std::fs::read_dir("/proc")?.flatten().any(|e| {
-                        std::fs::read(e.path().join("cmdline"))
-                            .is_ok_and(|c| c.windows(name.len()).any(|w| w == name))
+                        std::fs::read(e.path().join("cmdline")).is_ok_and(|c| match want {
+                            true => c.starts_with(&shell),
+                            false => c.windows(name.len()).any(|w| w == name),
+                        })
                     });
                     if found == want {
                         return Ok(());

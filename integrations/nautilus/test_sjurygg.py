@@ -220,10 +220,30 @@ class ExtensionTest(unittest.TestCase):
         (top,) = self.menu.get_file_items([MKV])
         self.assertEqual(top.label, "Cast to Device")
         labels = [i.label for i in top.submenu.get_items()]
-        # Sorted by name, case-insensitive. The name stays as the daemon sent it, except `_`, which would be a
+        # The added device is first. The name stays as the daemon sent it, except `_`, which would be a
         # mnemonic.
         self.assertEqual(labels[:2], ["Busy — playing", "Desk — FCast"])
         self.assertEqual(labels[2], HOSTILE.replace("_", "__") + " — Google Cast · playing")
+
+    def test_fmi_003_added_device_is_first_and_shows_its_address(self):
+        host = "tv." + "a" * 60 + ".lan"
+        fake_call("SetDevices", GLib.Variant("(a(sssasb))", ([
+            ("fcast:Living Room TV", "Living Room TV", "fcast", ["172.20.0.66"], False),
+            ("cast:0", "! first", "cast", ["172.20.0.5"], False),
+            ("manual:z", "z_z", "unknown", [host, "172.20.0.9"], False),
+            ("manual:172.20.0.7:46899", "Living Room TV", "fcast", ["172.20.0.7", "fe80::1"], True),
+            ("manual:none", "No address", "cast", [], False),
+        ],)))
+        (top,) = self.menu.get_file_items([MKV])
+        self.assertEqual([i.label for i in top.submenu.get_items()], [
+            "Living Room TV — FCast · 172.20.0.7 · playing",
+            "No address — Google Cast",
+            "z__z — " + host[:39] + "…",
+            "! first — Google Cast",
+            "Living Room TV — FCast",
+        ])
+        # The first row casts to the added device.
+        self.assertEqual(self.menu.devices()[0][0], "manual:172.20.0.7:46899")
 
     def test_fmi_003_no_device_says_searching(self):
         fake_call("SetDevices", GLib.Variant("(a(sssasb))", ([],)))

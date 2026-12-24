@@ -111,6 +111,9 @@ struct Sandbox {
     prlimit: Option<PathBuf>,
     /// `--unshare-user --disable-userns` (bubblewrap 0.8 and later): the tool cannot make a user namespace.
     no_userns: bool,
+    /// `--ro-bind-fd` (bubblewrap 0.10 and later, and the security updates of older ones): the input is on a read-only
+    /// mount.
+    ro_input: bool,
 }
 
 /// The error of [`command`] when the sandbox does not work (REQ-ARC-007, fail closed). [`NoSandbox::of`] finds it
@@ -145,7 +148,8 @@ fn sandbox() -> Result<Sandbox, String> {
 
 /// The wrappers, with `find` for the programs. An error is the reason for the user.
 /// ponytail: the test run blocks for some milliseconds, once for each daemon, or at each command while `bwrap`
-/// fails.
+/// fails. When the second test run fails for any reason, also for one that passes, the input mount stays off until the
+/// daemon ends.
 #[cfg(unix)]
 fn detect(find: impl Fn(&str) -> Option<PathBuf>) -> Result<Sandbox, String> {
     static WARNED: AtomicBool = AtomicBool::new(false);
@@ -161,6 +165,7 @@ fn detect(find: impl Fn(&str) -> Option<PathBuf>) -> Result<Sandbox, String> {
             bwrap: None,
             prlimit,
             no_userns: false,
+            ro_input: false,
         });
     }
     let Some(bwrap) = find("bwrap") else {
@@ -172,13 +177,24 @@ fn detect(find: impl Fn(&str) -> Option<PathBuf>) -> Result<Sandbox, String> {
     };
     let mut why = String::new();
     for no_userns in [true, false] {
-        let s = Sandbox {
+        let mut s = Sandbox {
             bwrap: Some(bwrap.clone()),
             prlimit: prlimit.clone(),
             no_userns,
+            ro_input: false,
         };
         match test_run(&s, &find) {
-            Ok(()) => return Ok(s),
+            Ok(()) => {
+                s.ro_input = true;
+                if let Err(e) = test_run(&s, &find) {
+                    tracing::warn!(
+                        "bwrap cannot make the input read-only (--ro-bind-fd): ffmpeg and ffprobe can change the \
+                         file that they read: {e}"
+                    );
+                    s.ro_input = false;
+                }
+                return Ok(s);
+            }
             Err(e) => why = e,
         }
     }
@@ -190,8 +206,8 @@ fn detect(find: impl Fn(&str) -> Option<PathBuf>) -> Result<Sandbox, String> {
     Err(why)
 }
 
-/// Runs `ffmpeg -version` (or `true` without ffmpeg) through the full command of a probe. The error is its
-/// standard error output.
+/// Runs `ffmpeg -version` (or `true` without ffmpeg) through the full command of a probe. With `ro_input`, the program
+/// file is its input. The error is its standard error output.
 #[cfg(unix)]
 fn test_run(s: &Sandbox, find: impl Fn(&str) -> Option<PathBuf>) -> Result<(), String> {
     let (tool, arg) = match find("ffmpeg") {
@@ -199,10 +215,14 @@ fn test_run(s: &Sandbox, find: impl Fn(&str) -> Option<PathBuf>) -> Result<(), S
         None => (find("true").unwrap_or_else(|| "/bin/true".into()), None),
     };
     let argv = argv(s, &tool, Job::Probe);
+    let stdin = match s.ro_input {
+        true => File::open(&tool).map_err(|e| e.to_string())?.into(),
+        false => Stdio::null(),
+    };
     let out = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .args(arg)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
@@ -244,15 +264,19 @@ const LINKED: [&str; 5] = ["/bin", "/sbin", "/lib", "/lib64", "/lib32"];
 /// The VAAPI driver paths: the only variables that the tool gets, with `PATH`.
 #[cfg(unix)]
 const KEPT_ENV: [&str; 2] = ["LIBVA_DRIVER_NAME", "LIBVA_DRIVERS_PATH"];
+/// The read-only mount of the input file in the sandbox.
+#[cfg(unix)]
+const RO_INPUT: &str = "/input";
 
 /// The `bwrap` options before `--`. No network, no other namespace, no new user namespace, an empty environment.
 /// The system folders are read-only, and nothing of `$HOME` or `$XDG_RUNTIME_DIR` is visible. `/`, `/dev` and the
 /// rest are read-only too (a writable tmpfs is memory outside the address space limit). Only the folder
-/// of a transcode is writable. The input and a JPEG output are open descriptors, so the sandbox needs no path of
-/// them. VAAPI needs its render nodes and the `/sys/dev` and `/sys/devices` entries of the device;
-/// NVENC needs `/dev/nvidia*`.
+/// of a transcode is writable. A JPEG output is an open descriptor, so the sandbox needs no path of it. `ro_input`: the
+/// file on standard input is mounted read-only at [`RO_INPUT`]. `bwrap` finds it by the kernel name of the descriptor,
+/// stops when the mounted file is not the file of the descriptor, and closes the descriptor. VAAPI needs its render
+/// nodes and the `/sys/dev` and `/sys/devices` entries of the device; NVENC needs `/dev/nvidia*`.
 #[cfg(unix)]
-fn bwrap_args(job: Job, tools: &[&Path], no_userns: bool) -> Vec<OsString> {
+fn bwrap_args(job: Job, tools: &[&Path], no_userns: bool, ro_input: bool) -> Vec<OsString> {
     let mut a: Vec<OsString> = ["--unshare-all", "--die-with-parent", "--new-session"]
         .map(Into::into)
         .into();
@@ -309,12 +333,16 @@ fn bwrap_args(job: Job, tools: &[&Path], no_userns: bool) -> Vec<OsString> {
             a.extend(["--ro-bind".into(), t.into(), t.into()]);
         }
     }
+    if ro_input {
+        a.extend(["--ro-bind-fd", "0", RO_INPUT].map(Into::into));
+    }
     // After the last bind.
     a.extend(["--remount-ro", "/dev", "--remount-ro", "/", "--"].map(Into::into));
     a
 }
 
-/// The full command line: `bwrap`, `prlimit`, the tool.
+/// The full command line: `bwrap`, `prlimit`, the tool. With `ro_input`, a shell opens the read-only mount of the input
+/// as standard input and becomes the tool, so [`INPUT`] is the same with and without the mount.
 #[cfg(unix)]
 fn argv(s: &Sandbox, tool: &Path, job: Job) -> Vec<OsString> {
     let mut argv: Vec<OsString> = Vec::new();
@@ -326,7 +354,7 @@ fn argv(s: &Sandbox, tool: &Path, job: Job) -> Vec<OsString> {
             .map(|p| p.as_path())
             .chain([tool])
             .collect();
-        argv.extend(bwrap_args(job, &tools, s.no_userns));
+        argv.extend(bwrap_args(job, &tools, s.no_userns, s.ro_input));
     }
     if let Some(p) = &s.prlimit {
         let (mem, file) = job.limits();
@@ -342,6 +370,10 @@ fn argv(s: &Sandbox, tool: &Path, job: Job) -> Vec<OsString> {
             argv.push(format!("--nproc={NPROC}").into());
         }
         argv.push("--".into());
+    }
+    if s.ro_input {
+        let open = format!("exec \"$0\" \"$@\" <{RO_INPUT}");
+        argv.extend(["/bin/sh".into(), "-c".into(), open.into()]);
     }
     argv.push(tool.into());
     argv
@@ -391,8 +423,33 @@ pub fn spawn_confined(
 /// The command for one `ffprobe` or `ffmpeg` run (B5): `tool` in `bwrap` with the limits of `job`, through
 /// `prlimit`. Fail closed: when `bwrap` is not installed or does not work, the error holds [`NoSandbox`] and no tool
 /// runs. Only in Flatpak the tool runs without `bwrap`. A missing `tool` is `NotFound`, also when it would run in
-/// the sandbox.
+/// the sandbox. For a run on a file: [`command_on`].
 pub fn command(tool: &Path, job: Job) -> std::io::Result<tokio::process::Command> {
+    build(tool, job, false)
+}
+
+/// [`command`] with the open `file` as standard input. On Unix, the file is on a read-only mount when `bwrap` can do
+/// it: the tool cannot open it again for writing, and cannot change its mode or its times. `bwrap` mounts the
+/// file by its kernel name. When that name does not lead to the file (its opened name is removed, or it is an unnamed
+/// file of the daemon), the tool gets the descriptor itself.
+pub fn command_on(tool: &Path, job: Job, file: &File) -> std::io::Result<tokio::process::Command> {
+    #[cfg(unix)]
+    let named = {
+        use std::os::unix::fs::MetadataExt;
+        let open = file.metadata()?;
+        crate::platform::real_path(file)
+            .and_then(std::fs::symlink_metadata)
+            .is_ok_and(|m| (m.dev(), m.ino()) == (open.dev(), open.ino()))
+    };
+    #[cfg(windows)]
+    let named = false;
+    let mut c = build(tool, job, named)?;
+    c.stdin(Stdio::from(crate::platform::tool_input(file)?));
+    Ok(c)
+}
+
+#[cfg_attr(windows, allow(unused_variables))]
+fn build(tool: &Path, job: Job, ro_input: bool) -> std::io::Result<tokio::process::Command> {
     let tool = find(tool).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -400,11 +457,11 @@ pub fn command(tool: &Path, job: Job) -> std::io::Result<tokio::process::Command
         )
     })?;
     #[cfg(unix)]
-    let argv = argv(
-        &sandbox().map_err(|why| std::io::Error::other(NoSandbox(why)))?,
-        &tool,
-        job,
-    );
+    let argv = {
+        let mut s = sandbox().map_err(|why| std::io::Error::other(NoSandbox(why)))?;
+        s.ro_input &= ro_input;
+        argv(&s, &tool, job)
+    };
     #[cfg(windows)]
     let argv = win::argv(&tool, job)?;
     let mut c = tokio::process::Command::new(&argv[0]);
@@ -776,11 +833,10 @@ pub async fn run_ffprobe(
     ffprobe: &Path,
     args: &[String],
 ) -> Result<String, ProbeError> {
-    let mut cmd = command(ffprobe, Job::Probe).map_err(ProbeError::from_spawn)?;
+    let mut cmd = command_on(ffprobe, Job::Probe, file).map_err(ProbeError::from_spawn)?;
     cmd.args(["-v", "error"])
         .args(args)
         .args(["-i", INPUT])
-        .stdin(Stdio::from(crate::platform::tool_input(file)?))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -802,6 +858,7 @@ pub async fn run_ffprobe(
         .await
         .map_err(|_| ProbeError::Timeout)??;
     if !status.success() {
+        tracing::debug!("ffprobe failed: {status}");
         return Err(ProbeError::Failed);
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -821,10 +878,9 @@ pub async fn run_ffmpeg_to_file(
     #[cfg(windows)]
     std::fs::create_dir_all(&runtime)?;
     let out = tempfile::tempfile_in(runtime)?;
-    let mut cmd = command(ffmpeg, job).map_err(TranscodeError::from_spawn)?;
+    let mut cmd = command_on(ffmpeg, job, input).map_err(TranscodeError::from_spawn)?;
     cmd.args(["-v", "error", "-nostdin"])
         .args(args)
-        .stdin(Stdio::from(crate::platform::tool_input(input)?))
         .stdout(Stdio::from(out.try_clone()?))
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -833,6 +889,7 @@ pub async fn run_ffmpeg_to_file(
         .await
         .map_err(|_| TranscodeError::Timeout)??;
     if !st.success() || out.metadata()?.len() == 0 {
+        tracing::debug!("ffmpeg failed or gave no output: {st}");
         return Err(TranscodeError::Failed);
     }
     Ok(out)
@@ -1088,6 +1145,7 @@ mod tests {
             bwrap: Some("/usr/bin/bwrap".into()),
             prlimit: Some(p.clone()),
             no_userns: true,
+            ro_input: false,
         };
         let a = argv(&s, Path::new("/usr/bin/ffprobe"), Job::Probe);
         let bound = |t: &Path| {
@@ -1619,6 +1677,104 @@ mod tests {
             !run(Job::Probe, &format!("echo x > {d}/s1.ts 2>/dev/null"))?,
             "a probe can write the folder"
         );
+        Ok(())
+    }
+
+    /// REQ-ARC-007, B5: a tool in the sandbox reads its input file, but cannot open it for writing, truncate it, or
+    /// change its mode, its times or its attributes, by the descriptor or by any path that leads to the file.
+    #[cfg(feature = "it")]
+    #[tokio::test]
+    async fn it_arc_007_input_is_read_only() -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        // One line for the text of the file, then the attacks that work.
+        const ATTACK: &str = r#"
+import glob, os
+print(os.read(0, 9).decode())
+me = os.fstat(0)
+def t(name, f):
+    try:
+        f()
+        print(name)
+    except OSError:
+        pass
+def same(p):
+    try:
+        s = os.stat(p)
+    except OSError:
+        return False
+    return (s.st_dev, s.st_ino) == (me.st_dev, me.st_ino)
+t("fchmod", lambda: os.fchmod(0, 0o4755))
+t("futimens", lambda: os.utime(0, (1, 1)))
+t("setxattr", lambda: os.setxattr(0, "user.sjurygg", b"1"))
+for p in filter(same, ["/input"] + glob.glob("/proc/[0-9]*/fd/*") + glob.glob("/proc/[0-9]*/root/input")):
+    t("open", lambda: os.close(os.open(p, os.O_RDWR)))
+    t("chmod", lambda: os.chmod(p, 0o4755))
+    t("truncate", lambda: os.truncate(p, 1))
+"#;
+        let attack = async |file: &File| -> std::io::Result<String> {
+            let out = command_on(Path::new("/usr/bin/python3"), Job::Probe, file)?
+                .args(["-I", "-c", ATTACK])
+                .output()
+                .await?;
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a \"b\"\n.mp4");
+        std::fs::write(&path, "the media")?;
+        let file = File::open(&path)?;
+        let state = |f: &File| f.metadata().map(|m| (m.mode(), m.mtime(), m.len()));
+        let before = state(&file)?;
+        assert_eq!(attack(&file).await?, "the media\n");
+        assert_eq!(state(&file)?, before);
+        // The open file counts, not its first path: it has a new name, and another file has the old one.
+        let moved = dir.path().join("b.mp4");
+        std::fs::rename(&path, &moved)?;
+        std::fs::write(&path, "the other")?;
+        assert_eq!(attack(&file).await?, "the media\n");
+        assert_eq!(state(&file)?, before);
+        // The opened name goes, and the file keeps another one. `bwrap` cannot mount it, but the tool still reads it.
+        // This is the control too: without the mount, the same attacks work.
+        std::fs::hard_link(&moved, dir.path().join("link.mp4"))?;
+        std::fs::remove_file(&moved)?;
+        assert_eq!(file.metadata()?.nlink(), 1);
+        let out = attack(&file).await?;
+        for a in [
+            "the media",
+            "fchmod",
+            "futimens",
+            "open",
+            "chmod",
+            "truncate",
+        ] {
+            assert!(out.lines().any(|l| l == a), "{a}: {out}");
+        }
+        assert_ne!(state(&file)?, before);
+        Ok(())
+    }
+
+    /// REQ-ARC-007: a `bwrap` without `--ro-bind-fd` is still a sandbox. The tool then gets the descriptor of the input.
+    #[cfg(feature = "it")]
+    #[test]
+    fn it_arc_007_old_bwrap_runs_without_the_input_mount() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let old = dir.path().join("bwrap");
+        crate::transcode::it::script(
+            &old,
+            "#!/bin/sh\nfor a; do [ \"$a\" = --ro-bind-fd ] && exit 1; done\nexec bwrap \"$@\"\n",
+        )?;
+        let has = |b: PathBuf| {
+            detect(|n| {
+                if n == "bwrap" {
+                    Some(b.clone())
+                } else {
+                    find(n)
+                }
+            })
+            .map(|s| s.ro_input)
+        };
+        assert_eq!(has(old), Ok(false));
+        // The control: the installed one has the option.
+        assert_eq!(find("bwrap").map(has), Some(Ok(true)));
         Ok(())
     }
 

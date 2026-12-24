@@ -1163,19 +1163,17 @@ mod it {
     /// the first start runs starts nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn it_ui_001_click_opens_the_player() -> R {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let player = dir.path().join("sjurygg-gtk");
         let log = dir.path().join("args");
         // The player runs for 1 s, as a slow start does.
-        std::fs::write(
+        crate::transcode::it::script(
             &player,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s|' \"$@\" \"token=$XDG_ACTIVATION_TOKEN\" >> '{0}'\necho >> '{0}'\nsleep 1\n",
                 log.display()
             ),
         )?;
-        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755))?;
         let read = || std::fs::read_to_string(&log).unwrap_or_default();
         let until = async |want: &str| -> R {
             for _ in 0..100 {
@@ -1256,18 +1254,16 @@ mod it {
     /// `it_ui_001_click_opens_the_player`: there, only a click starts the player.
     #[tokio::test(flavor = "multi_thread")]
     async fn it_ui_002_setting_opens_the_player_at_the_start() -> R {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let player = dir.path().join("sjurygg-gtk");
         let log = dir.path().join("args");
-        std::fs::write(
+        crate::transcode::it::script(
             &player,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s|' \"$@\" >> '{0}'\necho >> '{0}'\n",
                 log.display()
             ),
         )?;
-        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755))?;
         // A bus with no notification server: the notification fails, the window opens.
         let (bus, _bus_dir) = bare_bus()?;
         let (state_tx, state_rx) = watch::channel(session(State::Playing, 0, "ep01.mkv"));

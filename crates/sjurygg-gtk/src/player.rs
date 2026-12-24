@@ -93,6 +93,8 @@ struct Player {
     /// The last `FetchBlocked` (REQ-NET-011): the port, the firewalld zone when the daemon offers "Open Port"
     /// (REQ-NET-010), and the session that sent it.
     banner_fetch: RefCell<Option<firewall::Blocked>>,
+    /// The open dialog of `banner_fetch`. It closes when the window stops to show its session.
+    port_dialog: glib::WeakRef<adw::AlertDialog>,
     /// An `OpenFirewallPort` call runs.
     opening: Cell<bool>,
 
@@ -308,6 +310,7 @@ impl Player {
             banner,
             banner_action: Cell::new(ErrorAction::Dismiss),
             banner_fetch: RefCell::default(),
+            port_dialog: glib::WeakRef::new(),
             opening: Cell::new(false),
             conn: RefCell::new(None),
             sessions: RefCell::new(Vec::new()),
@@ -469,13 +472,17 @@ impl Player {
         });
     }
 
-    /// Starts a new generation: the watch of the old session stops, and its late events are dropped.
+    /// Starts a new generation: the watch of the old session stops, and its late events are dropped. The dialog of the
+    /// old session closes: after a daemon restart, a new session can have the same path.
     fn new_generation(&self) -> u64 {
         if let Some(w) = self.watch.take() {
             w.abort();
         }
         let g = self.generation.get() + 1;
         self.generation.set(g);
+        if let Some(d) = self.port_dialog.upgrade() {
+            d.force_close();
+        }
         g
     }
 
@@ -512,6 +519,9 @@ impl Player {
     fn down(&self, reason: &str) {
         eprintln!("sjurygg-gtk: {reason}");
         self.new_generation();
+        // The banner is about a session that is gone.
+        self.banner.set_revealed(false);
+        self.banner_fetch.take();
         // When the daemon is back, the same device shows again, unless a command line asked for another one.
         let wanted = follow::wanted_after_down(self.wanted.take(), self.shown.take());
         self.wanted.replace(wanted);
@@ -791,20 +801,22 @@ impl Player {
             d.set_response_appearance("open", adw::ResponseAppearance::Suggested);
             d.set_default_response(Some("open"));
             let p = Rc::downgrade(self);
+            let generation = self.generation.get();
             d.connect_response(Some("open"), move |_, _| {
-                if let Some(p) = p.upgrade() {
-                    p.open_firewall();
+                // Not while the dialog of an old session closes.
+                if let Some(p) = p.upgrade()
+                    && p.generation.get() == generation
+                {
+                    p.open_firewall(b.clone());
                 }
             });
         }
+        self.port_dialog.set(Some(&d));
         d.present(Some(&self.window));
     }
 
-    /// `Session1.OpenFirewallPort` of the session that sent the `FetchBlocked`, with its own long limit.
-    fn open_firewall(self: &Rc<Self>) {
-        let Some(b) = self.banner_fetch.borrow().clone() else {
-            return;
-        };
+    /// `Session1.OpenFirewallPort` of the session of `b`, with its own long limit. `b` is what the dialog showed.
+    fn open_firewall(self: &Rc<Self>, b: firewall::Blocked) {
         if self.opening.replace(true) {
             return;
         }

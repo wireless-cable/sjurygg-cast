@@ -104,6 +104,8 @@ Kirigami.ApplicationWindow {
 
     Player {
         id: player
+        onFirewallOpen: firewallDialog.open()
+        onFirewallClose: firewallDialog.close()
         // ponytail: no XDG activation token for a later start; Wayland can refuse the focus and only mark the task.
         onRaiseWindow: {
             window.show();
@@ -230,7 +232,7 @@ Kirigami.ApplicationWindow {
                         visible: player.errorOpenPort
                         text: player.tr("Open port…")
                         onClicked: {
-                            firewallDialog.open();
+                            player.showFirewall();
                             player.dismissError();
                         }
                     }

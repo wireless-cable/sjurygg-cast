@@ -11,56 +11,60 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+#: crates/sjurygg-dbus/src/lib.rs:175
+msgid "playing"
+msgstr "播放中"
+
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:437
+#: crates/sjurygg-dbus/src/lib.rs:482
 msgid "sjurygg cannot convert {title} for this TV. ffmpeg is not installed."
 msgstr "sjurygg 無法為這台電視轉換 {title}。尚未安裝 ffmpeg。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:445
+#: crates/sjurygg-dbus/src/lib.rs:490
 msgid "sjurygg cannot examine or convert {title}, because the sandbox of ffmpeg does not work ({reason}). sjurygg does not run ffmpeg without its sandbox. Install the bubblewrap package. On Ubuntu 24.04 and later, AppArmor can block bwrap. For the steps that permit it, see https://github.com/wireless-cable/sjurygg-cast#when-the-sandbox-of-ffmpeg-does-not-work"
 msgstr "ffmpeg 的沙箱無法運作（{reason}），因此 sjurygg 無法檢查或轉換 {title}。sjurygg 不會在沒有沙箱的情況下執行 ffmpeg。請安裝 bubblewrap 套件。在 Ubuntu 24.04 及更新版本中，AppArmor 可能會封鎖 bwrap。允許它的步驟請見 https://github.com/wireless-cable/sjurygg-cast#when-the-sandbox-of-ffmpeg-does-not-work"
 
-#: crates/sjurygg-dbus/src/lib.rs:454 crates/sjurygg-dbus/src/lib.rs:467
+#: crates/sjurygg-dbus/src/lib.rs:499 crates/sjurygg-dbus/src/lib.rs:512
 msgid "sjurygg continues with the next item."
 msgstr "sjurygg 會繼續播放下一個項目。"
 
-#: crates/sjurygg-dbus/src/lib.rs:456 crates/sjurygg-dbus/src/lib.rs:469
+#: crates/sjurygg-dbus/src/lib.rs:501 crates/sjurygg-dbus/src/lib.rs:514
 msgid "The queue is at its end."
 msgstr "佇列已播放完畢。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:459
+#: crates/sjurygg-dbus/src/lib.rs:504
 msgid "The TV refused {title} ({reason}). Probably the TV cannot play this format."
 msgstr "電視拒絕了 {title}（{reason}）。電視可能無法播放這種格式。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:472
+#: crates/sjurygg-dbus/src/lib.rs:517
 msgid "{device} stopped {title} ({reason})."
 msgstr "{device} 已停止播放 {title}（{reason}）。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:479
+#: crates/sjurygg-dbus/src/lib.rs:524
 msgid "Connection to {device} lost after 3 tries ({reason}). Make sure that the TV is on, then cast again."
 msgstr "與 {device} 的連線在嘗試 3 次後中斷（{reason}）。請確認電視已開啟，然後再投放一次。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:488
+#: crates/sjurygg-dbus/src/lib.rs:533
 msgid "{device} cannot reach this PC. The TV did not fetch the file within 10 s. Probably a firewall blocks port {port}/tcp."
 msgstr "{device} 無法連線到這台電腦。電視未在 10 秒內取得檔案。可能是防火牆封鎖了連接埠 {port}/tcp。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:498
+#: crates/sjurygg-dbus/src/lib.rs:543
 msgid "{device} has a new key, and sjurygg does not trust it. Probably the TV app was installed again. To trust the new key, run {command}. Then add the device again from its link or QR code, and cast again. If you did not install the TV app again, another device on the network may pretend to be the TV: then do not remove the device."
 msgstr "{device} 有新的金鑰，sjurygg 不信任它。可能是電視應用程式重新安裝過。若要信任新的金鑰，請執行 {command}，再用這台裝置的連結或 QR 碼重新新增它，然後再投放一次。如果您沒有重新安裝電視應用程式，可能是網路上的另一台裝置假冒這台電視：此時請不要移除這台裝置。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:510
+#: crates/sjurygg-dbus/src/lib.rs:555
 msgid "sjurygg cannot connect to {device} ({reason}). Make sure that the TV is on, then cast again."
 msgstr "sjurygg 無法連線到 {device}（{reason}）。請確認電視已開啟，然後再投放一次。"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:519
+#: crates/sjurygg-dbus/src/lib.rs:564
 msgid "Error {code} ({reason}). Cast again. If the error stays, restart sjurygg."
 msgstr "錯誤 {code}（{reason}）。請再投放一次。如果錯誤持續發生，請重新啟動 sjurygg。"
 
@@ -75,7 +79,7 @@ msgid_plural "{n} files"
 msgstr[0] "{n} 個檔案"
 
 #: crates/sjurygg-gtk/src/main.rs:319 crates/sjurygg-gtk/src/main.rs:346
-#: crates/sjuryggd/src/servicemenu.rs:96
+#: crates/sjuryggd/src/servicemenu.rs:92
 msgid "Cast to Device"
 msgstr "投放到裝置"
 
@@ -100,81 +104,77 @@ msgstr "正在搜尋…"
 msgid "Connecting to {name}…"
 msgstr "正在連線到 {name}…"
 
-#: crates/sjurygg-gtk/src/main.rs:560 crates/sjurygg-qt/qml/PrefsWindow.qml:176
+#: crates/sjurygg-gtk/src/main.rs:560 crates/sjurygg-qt/qml/PrefsWindow.qml:210
 msgid "Try Again"
 msgstr "再試一次"
 
-#: crates/sjurygg-gtk/src/main.rs:577 crates/sjurygg-qt/qml/PrefsWindow.qml:388
+#: crates/sjurygg-gtk/src/main.rs:577 crates/sjurygg-qt/qml/PrefsWindow.qml:418
 msgid "Add device by address or QR…"
 msgstr "依位址或 QR 碼新增裝置…"
 
-#: crates/sjurygg-gtk/src/main.rs:645 crates/sjurygg-qt/src/prefs.rs:403
+#: crates/sjurygg-gtk/src/main.rs:645 crates/sjurygg-qt/src/prefs.rs:404
 msgid "Device added"
 msgstr "已新增裝置"
 
-#: crates/sjurygg-gtk/src/model.rs:20 crates/sjuryggd/src/servicemenu.rs:70
-msgid "playing"
-msgstr "播放中"
-
-#: crates/sjurygg-gtk/src/player.rs:139 crates/sjurygg-gtk/src/player.rs:143
-#: crates/sjurygg-qt/qml/Main.qml:160
+#: crates/sjurygg-gtk/src/player.rs:141 crates/sjurygg-gtk/src/player.rs:145
+#: crates/sjurygg-qt/qml/Main.qml:162
 msgid "Device"
 msgstr "裝置"
 
-#: crates/sjurygg-gtk/src/player.rs:172 crates/sjurygg-qt/qml/Main.qml:306
+#: crates/sjurygg-gtk/src/player.rs:174 crates/sjurygg-qt/qml/Main.qml:308
 msgid "Position"
 msgstr "播放位置"
 
-#: crates/sjurygg-gtk/src/player.rs:178 crates/sjurygg-qt/qml/Main.qml:333
+#: crates/sjurygg-gtk/src/player.rs:180 crates/sjurygg-qt/qml/Main.qml:335
 msgid "Previous"
 msgstr "上一個"
 
-#: crates/sjurygg-gtk/src/player.rs:179 crates/sjurygg-gtk/src/player.rs:681
-#: crates/sjuryggd/src/notify.rs:178 crates/sjurygg-qt/qml/Main.qml:342
+#: crates/sjurygg-gtk/src/player.rs:181 crates/sjurygg-gtk/src/player.rs:691
+#: crates/sjuryggd/src/notify.rs:178 crates/sjurygg-qt/qml/Main.qml:344
 msgid "Pause"
 msgstr "暫停"
 
-#: crates/sjurygg-gtk/src/player.rs:182 crates/sjuryggd/src/notify.rs:180
-#: crates/sjurygg-qt/qml/Main.qml:350
+#: crates/sjurygg-gtk/src/player.rs:184 crates/sjuryggd/src/notify.rs:180
+#: crates/sjurygg-qt/qml/Main.qml:352
 msgid "Next"
 msgstr "下一個"
 
-#: crates/sjurygg-gtk/src/player.rs:183 crates/sjuryggd/src/notify.rs:181
-#: crates/sjurygg-qt/qml/Main.qml:360
+#: crates/sjurygg-gtk/src/player.rs:185 crates/sjuryggd/src/notify.rs:181
+#: crates/sjurygg-qt/qml/Main.qml:362
 msgid "Stop"
 msgstr "停止"
 
-#: crates/sjurygg-gtk/src/player.rs:202 crates/sjurygg-qt/qml/Main.qml:371
+#: crates/sjurygg-gtk/src/player.rs:204 crates/sjurygg-qt/qml/Main.qml:373
 msgid "Volume"
 msgstr "音量"
 
-#: crates/sjurygg-gtk/src/player.rs:205 crates/sjurygg-qt/qml/Main.qml:393
+#: crates/sjurygg-gtk/src/player.rs:207 crates/sjurygg-qt/qml/Main.qml:395
 msgid "Subtitles"
 msgstr "字幕"
 
-#: crates/sjurygg-gtk/src/player.rs:681 crates/sjuryggd/src/notify.rs:176
-#: crates/sjurygg-qt/qml/Main.qml:342
+#: crates/sjurygg-gtk/src/player.rs:691 crates/sjuryggd/src/notify.rs:176
+#: crates/sjurygg-qt/qml/Main.qml:344
 msgid "Resume"
 msgstr "繼續播放"
 
-#: crates/sjurygg-gtk/src/player.rs:724 crates/sjurygg-qt/qml/Main.qml:434
+#: crates/sjurygg-gtk/src/player.rs:734 crates/sjurygg-qt/qml/Main.qml:436
 msgid "Playing"
 msgstr "播放中"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/player.rs:733 crates/sjurygg-qt/qml/Main.qml:420
+#: crates/sjurygg-gtk/src/player.rs:743 crates/sjurygg-qt/qml/Main.qml:422
 msgid "Queue · {n}"
 msgstr "佇列 · {n}"
 
-#: crates/sjurygg-gtk/src/player.rs:764 crates/sjurygg-gtk/src/player.rs:787
-#: crates/sjurygg-gtk/src/player.rs:851
+#: crates/sjurygg-gtk/src/player.rs:774 crates/sjurygg-gtk/src/player.rs:797
+#: crates/sjurygg-gtk/src/player.rs:863
 #: crates/sjurygg-gtk/src/queue_dialog.rs:138
-#: crates/sjurygg-qt/qml/Main.qml:240 crates/sjurygg-qt/qml/QueueWindow.qml:156
+#: crates/sjurygg-qt/qml/Main.qml:242 crates/sjurygg-qt/qml/QueueWindow.qml:156
 msgid "Close"
 msgstr "關閉"
 
 #: crates/sjurygg-ui-model/src/firewall.rs:12
-#: crates/sjurygg-qt/qml/Main.qml:231
+#: crates/sjurygg-qt/qml/Main.qml:233
 msgid "Open port…"
 msgstr "開啟連接埠…"
 
@@ -257,7 +257,7 @@ msgstr "從檔案管理員投放檔案後，檔案會顯示在這裡。"
 msgid "Converting for this TV"
 msgstr "正在為這台電視轉換"
 
-#: crates/sjurygg-ui-model/src/lib.rs:46 crates/sjurygg-qt/qml/Main.qml:223
+#: crates/sjurygg-ui-model/src/lib.rs:46 crates/sjurygg-qt/qml/Main.qml:225
 msgid "How to install ffmpeg"
 msgstr "如何安裝 ffmpeg"
 
@@ -286,127 +286,127 @@ msgid "Off"
 msgstr "關閉"
 
 #: crates/sjurygg-gtk/src/prefs.rs:146
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:196
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:230
 msgid "Open player window when casting"
 msgstr "投放時開啟播放器視窗"
 
 #: crates/sjurygg-gtk/src/prefs.rs:149
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:204
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:238
 msgid "TV already playing"
 msgstr "電視已在播放"
 
 #: crates/sjurygg-gtk/src/prefs.rs:150
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:239
 msgid "Ask"
 msgstr "詢問"
 
 #: crates/sjurygg-gtk/src/prefs.rs:150
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:239
 msgid "Add to queue"
 msgstr "加入佇列"
 
 #: crates/sjurygg-gtk/src/prefs.rs:150
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:205
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:239
 msgid "Replace"
 msgstr "取代"
 
 #: crates/sjurygg-gtk/src/prefs.rs:153
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:213
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:247
 msgid "Images advance"
 msgstr "圖片切換"
 
 #: crates/sjurygg-gtk/src/prefs.rs:154
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:214
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:248
 msgid "Manually"
 msgstr "手動"
 
 #: crates/sjurygg-gtk/src/prefs.rs:154
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:214
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:248
 msgid "After some seconds"
 msgstr "數秒後"
 
 #: crates/sjurygg-gtk/src/prefs.rs:157
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:225
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:259
 msgid "Seconds per image"
 msgstr "每張圖片秒數"
 
 #: crates/sjurygg-gtk/src/prefs.rs:162
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:232
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:266
 msgid "Transition between images"
 msgstr "圖片轉場效果"
 
 #: crates/sjurygg-gtk/src/prefs.rs:164
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:269
 msgid "None"
 msgstr "無"
 
 #: crates/sjurygg-gtk/src/prefs.rs:165
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:269
 msgid "Fade"
 msgstr "淡化"
 
 #: crates/sjurygg-gtk/src/prefs.rs:166
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:269
 msgid "Fade through black"
 msgstr "從黑色淡入淡出"
 
 #: crates/sjurygg-gtk/src/prefs.rs:167
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:269
 msgid "Slide"
 msgstr "滑入"
 
 #: crates/sjurygg-gtk/src/prefs.rs:168
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:235
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:269
 msgid "Wipe"
 msgstr "擦去"
 
 #: crates/sjurygg-gtk/src/prefs.rs:172
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:192
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:226
 msgid "Playback"
 msgstr "播放"
 
 #: crates/sjurygg-gtk/src/prefs.rs:180
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:248
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:282
 msgid "Use GPU"
 msgstr "使用 GPU"
 
 #: crates/sjurygg-gtk/src/prefs.rs:180
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:249
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:283
 msgid "Automatic"
 msgstr "自動"
 
 #: crates/sjurygg-gtk/src/prefs.rs:180
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:249
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:283
 msgid "CPU only"
 msgstr "僅使用 CPU"
 
 #: crates/sjurygg-gtk/src/prefs.rs:182
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:255
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:289
 msgid "Burn in picture subtitles"
 msgstr "燒入圖形字幕"
 
 #: crates/sjurygg-gtk/src/prefs.rs:185
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:242
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:276
 msgid "Conversion"
 msgstr "轉換"
 
 #: crates/sjurygg-gtk/src/prefs.rs:191
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:262
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:296
 msgid "Devices"
 msgstr "裝置"
 
 #: crates/sjurygg-gtk/src/prefs.rs:197
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:415
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:445
 msgid "Streaming port"
 msgstr "串流連接埠"
 
 #: crates/sjurygg-gtk/src/prefs.rs:198
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:423
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:453
 msgid "The sjurygg service uses a new port after its next start."
 msgstr "sjurygg 服務會在下次啟動後使用新的連接埠。"
 
 #: crates/sjurygg-gtk/src/prefs.rs:202
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:407
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:437
 msgid "Network"
 msgstr "網路"
 
@@ -414,54 +414,54 @@ msgstr "網路"
 msgid "Preferences"
 msgstr "偏好設定"
 
-#: crates/sjurygg-gtk/src/prefs.rs:561 crates/sjurygg-ui-model/src/prefs.rs:185
-#: crates/sjurygg-qt/src/prefs.rs:295
+#: crates/sjurygg-gtk/src/prefs.rs:559 crates/sjurygg-ui-model/src/prefs.rs:185
+#: crates/sjurygg-qt/src/prefs.rs:294
 msgid "No limit"
 msgstr "不限制"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/prefs.rs:562 crates/sjurygg-qt/src/prefs.rs:296
+#: crates/sjurygg-gtk/src/prefs.rs:560 crates/sjurygg-qt/src/prefs.rs:295
 msgid "{height}p"
 msgstr "{height}p"
 
-#: crates/sjurygg-gtk/src/prefs.rs:565
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:342
+#: crates/sjurygg-gtk/src/prefs.rs:563
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:376
 msgid "Maximum resolution"
 msgstr "最高解析度"
 
-#: crates/sjurygg-gtk/src/prefs.rs:569
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:355
+#: crates/sjurygg-gtk/src/prefs.rs:567
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:389
 msgid "Maximum bit rate"
 msgstr "最高位元率"
 
-#: crates/sjurygg-gtk/src/prefs.rs:570
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:356
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:360
+#: crates/sjurygg-gtk/src/prefs.rs:568
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:390
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:394
 msgid "Mbit/s, 0 is no limit"
 msgstr "Mbit/s，0 表示不限制"
 
-#: crates/sjurygg-gtk/src/prefs.rs:633 crates/sjurygg-gtk/src/prefs.rs:653
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:99
+#: crates/sjurygg-gtk/src/prefs.rs:631 crates/sjurygg-gtk/src/prefs.rs:651
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:109
 msgid "Remove"
 msgstr "移除"
 
-#: crates/sjurygg-gtk/src/prefs.rs:638
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:368
+#: crates/sjurygg-gtk/src/prefs.rs:636
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:402
 msgid "Remove this device"
 msgstr "移除此裝置"
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/prefs.rs:650 crates/sjurygg-qt/qml/PrefsWindow.qml:82
+#: crates/sjurygg-gtk/src/prefs.rs:648 crates/sjurygg-qt/qml/PrefsWindow.qml:91
 msgid "Remove {name}?"
 msgstr "要移除 {name} 嗎？"
 
-#: crates/sjurygg-gtk/src/prefs.rs:651 crates/sjurygg-qt/qml/PrefsWindow.qml:88
+#: crates/sjurygg-gtk/src/prefs.rs:649 crates/sjurygg-qt/qml/PrefsWindow.qml:97
 msgid "To cast to it again, add it again by its address. If you added it from a link or QR code, add it again from the link or QR code."
 msgstr "若要再次投放到此裝置，請以其位址重新加入。如果您是用連結或 QR 碼加入的，請用該連結或 QR 碼重新加入。"
 
-#: crates/sjurygg-gtk/src/prefs.rs:653
+#: crates/sjurygg-gtk/src/prefs.rs:651
 #: crates/sjurygg-gtk/src/queue_dialog.rs:77
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:95
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:104
 #: crates/sjurygg-qt/qml/QueueWindow.qml:131
 msgid "Cancel"
 msgstr "取消"
@@ -495,7 +495,7 @@ msgstr "最高 {height}p"
 msgid "max {rate} Mbit/s"
 msgstr "最高 {rate} Mbit/s"
 
-#: crates/sjurygg-qt/src/player.rs:303
+#: crates/sjurygg-qt/src/player.rs:305
 msgid "sjurygg cannot open the preferences window."
 msgstr "sjurygg 無法開啟偏好設定視窗。"
 
@@ -559,7 +559,7 @@ msgstr "{title} · 第 {n} 個，共 {total} 個"
 msgid "{device} stopped the media"
 msgstr "{device} 已停止播放媒體"
 
-#: crates/sjurygg-qt/qml/Main.qml:186
+#: crates/sjurygg-qt/qml/Main.qml:188
 msgid "Configure…"
 msgstr "設定…"
 
@@ -568,7 +568,7 @@ msgstr "設定…"
 msgid "{label}:"
 msgstr "{label}："
 
-#: crates/sjurygg-qt/qml/PrefsWindow.qml:393
+#: crates/sjurygg-qt/qml/PrefsWindow.qml:423
 msgid "Add"
 msgstr "新增"
 

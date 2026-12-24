@@ -6,6 +6,7 @@ use std::fmt;
 
 use hyper::Uri;
 use hyper::header::{HeaderName, HeaderValue};
+use sjurygg_core::device::sanitize_device_text;
 use sjurygg_dbus::Error;
 use zbus::OwnedVariant;
 
@@ -13,8 +14,6 @@ use zbus::OwnedVariant;
 pub const MAX_URL: usize = 8 * 1024;
 /// The longest value of one header (as sjurygg2go).
 pub const MAX_HEADER_VALUE: usize = 16 * 1024;
-/// The longest title, in characters. Longer titles are cut.
-pub const MAX_TITLE: usize = 512;
 /// The largest start position, in seconds (about 115 days).
 pub const MAX_START: f64 = 1e7;
 /// The headers that the caller can give (REQ-WEB-030), in lower case.
@@ -232,12 +231,9 @@ pub fn check_options(
                 })
                 .transpose()
         };
-    let title: String = text(&mut options, "title")?
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TITLE)
-        .collect();
+    // The title comes from a web page, and goes to MPRIS, the receiver and the notifications: cleaned once here, as a
+    // file name in `Cast`. Empty after that is as no title.
+    let title = sanitize_device_text(&text(&mut options, "title")?.unwrap_or_default());
     // The page URL is only for REQ-WEB-020: a `file:` page is allowed, and counts as public.
     let page = match text(&mut options, "page_url")? {
         Some(p) if p.len() > MAX_URL || p.chars().any(char::is_control) => {
@@ -436,13 +432,30 @@ mod tests {
         ] {
             assert!(invalid("file", HashMap::new(), o.clone()), "{:?}", o.keys());
         }
-        let long = "é".repeat(MAX_TITLE + 10);
-        let t = check(
-            url,
-            "file",
-            HashMap::new(),
-            opts(&[("title", Variant::from(long.as_str()))]),
+        // The title: no bidi, zero-width, line or paragraph separator character, and at most 256 characters.
+        let title = |t: &str| {
+            check(
+                url,
+                "file",
+                HashMap::new(),
+                opts(&[("title", Variant::from(t))]),
+            )
+            .map(|i| i.title)
+            .unwrap_or_else(|e| format!("{e:?}"))
+        };
+        assert_eq!(
+            title("\u{202e}Ep\u{2066} 1\u{200b}\u{2028}\u{2029}電"),
+            "Ep 1電"
         );
-        assert_eq!(t.map(|i| i.title.chars().count()).ok(), Some(MAX_TITLE));
+        assert_eq!(title("\u{202e}\u{200b}\n"), "");
+        assert_eq!(title(&"é".repeat(266)), "é".repeat(256));
+        // `CastYouTube` uses the same check: an empty title then becomes the video ID.
+        let youtube = |t: &str| {
+            crate::youtube::check("a_b-C123456", opts(&[("title", Variant::from(t))]))
+                .map(|i| i.title)
+                .unwrap_or_else(|e| format!("{e:?}"))
+        };
+        assert_eq!(youtube("\u{202e}\u{200b}"), "a_b-C123456");
+        assert_eq!(youtube("a\u{202e}b"), "ab");
     }
 }

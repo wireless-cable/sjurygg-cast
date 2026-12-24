@@ -188,11 +188,6 @@ pub fn limit_text((height, bitrate): (u32, u64), tr: impl Fn(&str) -> String) ->
     }
 }
 
-/// A manual device (REQ-DSC-010): only these have a Remove button. The daemon gives them the prefix `manual:`.
-pub fn is_manual(id: &str) -> bool {
-    id.starts_with("manual:")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,7 +319,5 @@ mod tests {
         assert_eq!(decimal_text(0.0), "0");
         assert_eq!(decimal_text(8.04), "8");
         assert_eq!(decimal_text(0.45), "0.5");
-        assert!(is_manual("manual:172.20.140.7"));
-        assert!(!is_manual("cast:abc"));
     }
 }

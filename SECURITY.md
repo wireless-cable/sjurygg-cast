@@ -41,5 +41,6 @@ The trust boundaries are in [ARCHITECTURE.md](ARCHITECTURE.md#7-trust-boundaries
 These are not in scope:
 
 - A fake Cast device on the local network. sjurygg does no Cast device authentication: a fake device receives the URLs that sjurygg sends to it (B4).
+- A fake FCast receiver on the local network. A discovered receiver has only the key that its own mDNS announce names, and some receivers make a new key often. Thus a host that announces the name of your receiver can receive the URLs that sjurygg sends to it (B3, B4). To prevent this, add the receiver from its pairing link or QR code, and cast to the added entry. sjurygg pins the key of the added entry only. The discovered entry of the same receiver stays in the list and has no pin. The pin works only while the receiver keeps its key. After a new key, sjurygg refuses the connection to the added entry. Then remove the added entry, and add the receiver again from its link or QR code.
 - Vulnerabilities in `ffmpeg`, `bubblewrap`, GTK, Qt or other system packages. Report them to their projects. Report to us when sjurygg uses them in an unsafe way.
 - Attacks that need control of the user account.

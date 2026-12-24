@@ -1173,6 +1173,7 @@ pub(crate) mod tests {
             port: Some(46899),
             fingerprint: Some(crate::devices::tests::FP.into()),
             manual: false,
+            instance: None,
         };
         reg.upsert(d.clone());
         d.fingerprint = Some(fake_cast::CERT_FP.into());

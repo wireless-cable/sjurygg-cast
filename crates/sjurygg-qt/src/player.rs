@@ -107,6 +107,8 @@ pub struct Inner {
     subtitle_ids: Vec<String>,
     /// The last `FetchBlocked` of the shown session (REQ-NET-011).
     blocked: Option<firewall::Blocked>,
+    /// What the open dialog shows: a copy of `blocked` from when it opened.
+    dialog: Option<firewall::Blocked>,
     /// An `OpenFirewallPort` call runs.
     opening: bool,
 }
@@ -316,8 +318,21 @@ impl qobject::Player {
         ))
     }
 
+    pub fn show_firewall(mut self: Pin<&mut Self>) {
+        let Some(b) = self.rust().inner.blocked.clone() else {
+            return;
+        };
+        self.as_mut().set_firewall_why(QString::from(&b.why(tr)));
+        self.as_mut()
+            .set_firewall_commands(QString::from(&b.commands(tr)));
+        self.as_mut().set_can_open_port(b.zone.is_some());
+        self.as_mut().rust_mut().inner.dialog = Some(b);
+        self.firewall_open();
+    }
+
     pub fn open_firewall_port(mut self: Pin<&mut Self>) {
-        let (Some(rt), Some(b)) = (RUNTIME.get(), self.rust().inner.blocked.clone()) else {
+        let dialog = self.as_mut().rust_mut().get_mut().inner.dialog.take();
+        let (Some(rt), Some(b)) = (RUNTIME.get(), dialog) else {
             return;
         };
         if std::mem::replace(&mut self.as_mut().rust_mut().get_mut().inner.opening, true) {
@@ -393,15 +408,9 @@ impl qobject::Player {
                 let name = self.device_name();
                 let mut text = error_text(&code, &args, &name, next, tr);
                 let path = self.rust().inner.shown.as_ref().map(|r| r.path.clone());
-                // Only a new FetchBlocked replaces the dialog: another error during the open keeps it.
+                // Only a new FetchBlocked replaces the value for the dialog: another error during the open keeps it.
                 if code == firewall::FETCH_BLOCKED {
                     let b = firewall::Blocked::of_error(&code, &args, path, &mut text);
-                    if let Some(b) = &b {
-                        self.as_mut().set_firewall_why(QString::from(&b.why(tr)));
-                        self.as_mut()
-                            .set_firewall_commands(QString::from(&b.commands(tr)));
-                        self.as_mut().set_can_open_port(b.zone.is_some());
-                    }
                     self.as_mut().rust_mut().inner.blocked = b;
                 }
                 self.show_error(text);
@@ -415,14 +424,19 @@ impl qobject::Player {
         }
     }
 
-    /// Starts a new generation: the watch of the old session stops, and its late events are dropped.
+    /// Starts a new generation: the watch of the old session stops, and its late events are dropped. The firewall
+    /// dialog of the old session closes: after a daemon restart, a new session can have the same path.
     fn new_generation(mut self: Pin<&mut Self>) -> u64 {
         let inner = &mut self.as_mut().rust_mut().get_mut().inner;
         if let Some(w) = inner.watch.take() {
             w.abort();
         }
         inner.generation += 1;
-        inner.generation
+        inner.blocked = None;
+        inner.dialog = None;
+        let generation = inner.generation;
+        self.firewall_close();
+        generation
     }
 
     /// The daemon does not answer. When it is back, the session list shows the same device again.
@@ -494,7 +508,6 @@ impl qobject::Player {
             inner.status = SessionStatus::default();
             inner.proxy = None;
             inner.subtitle_ids.clear();
-            inner.blocked = None;
         }
         self.as_mut().set_error(QString::default());
         let qt = self.qt_thread();

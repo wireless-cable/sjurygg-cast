@@ -113,6 +113,9 @@ pub fn session_path(n: u32) -> String {
     format!("{DAEMON_PATH}/session/{n}")
 }
 
+/// Longest address in a device label, in characters. Each IPv6 address fits; only a long host name is cut.
+const LABEL_ADDRESS_CHARS: usize = 40;
+
 /// One row of `ListDevices`: signature `(sssasb)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceRow {
@@ -138,9 +141,51 @@ impl DeviceRow {
         }
     }
 
-    /// The order of device lists in the menus and the picker: by name (case-insensitive), then by ID.
+    /// A device that the user added (REQ-DSC-010). The daemon gives only these the prefix `manual:`.
+    pub fn is_manual(&self) -> bool {
+        self.id.starts_with("manual:")
+    }
+
+    /// The host name or the IP address of a device that the user added, as the daemon uses it. `None` for a discovered
+    /// device: its address comes from the network and proves nothing.
+    pub fn added_address(&self) -> Option<&str> {
+        self.addresses
+            .first()
+            .filter(|_| self.is_manual())
+            .map(String::as_str)
+    }
+
+    /// The label after the name in the menus and the picker (REQ-FMI-003): `FCast · 172.20.0.7 · playing`. Any host on
+    /// the network can announce the name of an added device, so an added device also shows its address. Empty when
+    /// there is nothing to show. `tr` translates. The Python extension has the same rule.
+    pub fn label_detail(&self, tr: impl Fn(&str) -> String) -> String {
+        let address = self.added_address().map(|a| {
+            if a.chars().count() <= LABEL_ADDRESS_CHARS {
+                return a.to_owned();
+            }
+            a.chars()
+                .take(LABEL_ADDRESS_CHARS - 1)
+                .chain(['…'])
+                .collect()
+        });
+        self.protocol_label()
+            .map(str::to_owned)
+            .into_iter()
+            .chain(address)
+            .chain(self.playing.then(|| tr("playing")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// The order by name (case-insensitive), then by ID.
     pub fn sort_key(&self) -> (String, String) {
         (self.name.to_lowercase(), self.id.clone())
+    }
+
+    /// The order in the menus and the picker (REQ-FMI-003): the devices that the user added, then the discovered ones,
+    /// each group as [`Self::sort_key`].
+    pub fn menu_key(&self) -> (bool, (String, String)) {
+        (!self.is_manual(), self.sort_key())
     }
 }
 
@@ -866,6 +911,39 @@ mod tests {
     #[test]
     fn device_row_signature() {
         assert_eq!(DeviceRow::SIGNATURE.to_string(), "(sssasb)");
+    }
+
+    /// Only an added device shows an address: the first one, cut when it is a long host name.
+    #[test]
+    fn fmi_003_label_detail_shows_the_address_of_an_added_device() {
+        let detail = |id: &str, protocol: &str, addresses: &[&str]| {
+            DeviceRow {
+                id: id.into(),
+                name: "TV".into(),
+                protocol: protocol.into(),
+                addresses: addresses.iter().map(|&a| a.into()).collect(),
+                playing: true,
+            }
+            .label_detail(|s| format!("<{s}>"))
+        };
+        assert_eq!(
+            detail("fcast:TV", "fcast", &["172.20.0.7"]),
+            "FCast · <playing>"
+        );
+        assert_eq!(
+            detail("manual:tv.lan", "unknown", &["tv.lan", "172.20.0.7"]),
+            "tv.lan · <playing>"
+        );
+        assert_eq!(detail("manual:x", "cast", &[]), "Google Cast · <playing>");
+        let v6 = "fd00:1111:2222:3333:4444:5555:6666:7777";
+        assert_eq!(
+            detail("manual:x", "cast", &[v6]),
+            format!("Google Cast · {v6} · <playing>")
+        );
+        assert_eq!(
+            detail("manual:x", "cast", &[&"a".repeat(41)]),
+            format!("Google Cast · {}… · <playing>", "a".repeat(39))
+        );
     }
 
     #[test]

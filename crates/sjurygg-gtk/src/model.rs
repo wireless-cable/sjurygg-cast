@@ -2,7 +2,7 @@
 
 use sjurygg_dbus::DeviceRow;
 
-/// One device row: the title is the device name, the subtitle the protocol and the play state (mockup 1).
+/// One device row: the title is the device name, the subtitle [`DeviceRow::label_detail`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
@@ -13,23 +13,13 @@ pub struct Row {
 /// The rows of `ListDevices`, in the order of the file-manager menus. `tr` translates.
 pub fn rows(devices: &[DeviceRow], tr: impl Fn(&str) -> String) -> Vec<Row> {
     let mut devices: Vec<&DeviceRow> = devices.iter().collect();
-    devices.sort_by_cached_key(|d| d.sort_key());
+    devices.sort_by_cached_key(|d| d.menu_key());
     devices
         .into_iter()
-        .map(|d| {
-            let playing = d.playing.then(|| tr("playing"));
-            let subtitle = d
-                .protocol_label()
-                .map(str::to_owned)
-                .into_iter()
-                .chain(playing)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            Row {
-                id: d.id.clone(),
-                title: d.name.clone(),
-                subtitle,
-            }
+        .map(|d| Row {
+            id: d.id.clone(),
+            title: d.name.clone(),
+            subtitle: d.label_detail(&tr),
         })
         .collect()
 }
@@ -71,6 +61,28 @@ mod tests {
             .map(|r| (r.id.as_str(), r.title.as_str(), r.subtitle.as_str()))
             .collect();
         assert_eq!(got, want);
+    }
+
+    /// An announced device with the name of an added device: the added one is first, so it gets the first focus, and
+    /// shows its address.
+    #[test]
+    fn ui_040_added_device_is_first_and_shows_its_address() {
+        let mut added = device("manual:172.20.0.7:46899", "Living Room TV", "fcast", true);
+        added.addresses = vec!["172.20.0.7".into()];
+        let mut found = device("fcast:Living Room TV", "Living Room TV", "fcast", false);
+        found.addresses = vec!["172.20.0.66".into()];
+        let got = rows(&[found, added], str::to_owned);
+        let got: Vec<_> = got
+            .iter()
+            .map(|r| (r.id.as_str(), r.subtitle.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("manual:172.20.0.7:46899", "FCast · 172.20.0.7 · playing"),
+                ("fcast:Living Room TV", "FCast"),
+            ]
+        );
     }
 
     #[test]

@@ -537,9 +537,7 @@ impl Prefs {
     /// One device: its name, and inside the limit of REQ-MED-013 and, for a manual device, Remove. A change of one
     /// part sends the other part as the daemon has it, so that a bit rate between two steps of the spin button stays.
     fn device_row(self: &Rc<Self>, d: &DeviceRow, limit: (u32, u64)) -> adw::ExpanderRow {
-        let address = model::is_manual(&d.id)
-            .then(|| d.addresses.first().cloned())
-            .flatten();
+        let address = d.added_address().map(str::to_owned);
         let subtitle = move |limit| {
             address
                 .iter()
@@ -628,7 +626,7 @@ impl Prefs {
         on_settled(self, &rate, move || {
             send(stored.get().0, model::bitrate(r.value()))
         });
-        if model::is_manual(&d.id) {
+        if d.is_manual() {
             let remove = gtk::Button::builder()
                 .label(tr("Remove"))
                 .valign(gtk::Align::Center)

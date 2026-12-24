@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use sjurygg_dbus::{DeviceRow, keys};
 use zbus::fdo;
+use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 type R = Result<(), Box<dyn std::error::Error>>;
@@ -26,8 +27,19 @@ type Calls = Arc<Mutex<Vec<String>>>;
 
 struct FakeDaemon {
     calls: Calls,
+    devices: Vec<DeviceRow>,
     /// `SetSetting` gives an error.
     refuse: bool,
+}
+
+fn device(id: &str, name: &str, address: &str) -> DeviceRow {
+    DeviceRow {
+        id: id.into(),
+        name: name.into(),
+        protocol: "fcast".into(),
+        addresses: vec![address.into()],
+        playing: false,
+    }
 }
 
 fn record(calls: &Calls, call: String) {
@@ -38,23 +50,21 @@ fn record(calls: &Calls, call: String) {
 
 #[zbus::interface(name = "io.github.wireless_cable.Sjurygg.Daemon1")]
 impl FakeDaemon {
+    #[zbus(signal)]
+    async fn devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
     fn list_devices(&self) -> Vec<DeviceRow> {
-        vec![
-            DeviceRow {
-                id: "cast:1".into(),
-                name: HOSTILE.into(),
-                protocol: "cast".into(),
-                addresses: vec!["172.20.0.5".into()],
-                playing: true,
-            },
-            DeviceRow {
-                id: "manual:172.20.0.9".into(),
-                name: "Office".into(),
-                protocol: "fcast".into(),
-                addresses: vec!["172.20.0.9".into()],
-                playing: false,
-            },
-        ]
+        self.devices.clone()
+    }
+
+    async fn remove_device(
+        &mut self,
+        id: String,
+        #[zbus(signal_emitter)] em: SignalEmitter<'_>,
+    ) -> fdo::Result<()> {
+        self.devices.retain(|d| d.id != id);
+        record(&self.calls, format!("RemoveDevice {id}"));
+        Ok(Self::devices_changed(&em).await?)
     }
 
     fn get_settings(&self) -> HashMap<String, OwnedVariant> {
@@ -74,7 +84,13 @@ impl FakeDaemon {
         HashMap::from([("cast:1".into(), (1080, 8_000_000))])
     }
 
-    fn set_setting(&self, key: String, value: Variant<'_>) -> fdo::Result<()> {
+    /// Each stored setting also brings an announce of a new device, whose name sorts first.
+    async fn set_setting(
+        &mut self,
+        key: String,
+        value: Variant<'_>,
+        #[zbus(signal_emitter)] em: SignalEmitter<'_>,
+    ) -> fdo::Result<()> {
         let text = match value {
             Variant::Bool(b) => b.to_string(),
             Variant::Str(s) => s.to_string(),
@@ -84,7 +100,8 @@ impl FakeDaemon {
         if self.refuse {
             return Err(fdo::Error::InvalidArgs("refused".into()));
         }
-        Ok(())
+        self.devices.push(device("fcast:new", "!", "172.20.0.66"));
+        Ok(Self::devices_changed(&em).await?)
     }
 
     fn cast(&self, uris: Vec<String>, device_id: String, mode: String) -> OwnedObjectPath {
@@ -162,6 +179,17 @@ fn private_bus() -> Result<(Bus, String), Box<dyn std::error::Error>> {
 async fn fake_daemon(
     refuse: bool,
 ) -> Result<(Bus, String, zbus::Connection, Calls), Box<dyn std::error::Error>> {
+    let devices = vec![
+        device("cast:1", HOSTILE, "172.20.0.5"),
+        device("manual:self-check.invalid", "Office", "172.20.0.9"),
+    ];
+    fake_daemon_with(refuse, devices).await
+}
+
+async fn fake_daemon_with(
+    refuse: bool,
+    devices: Vec<DeviceRow>,
+) -> Result<(Bus, String, zbus::Connection, Calls), Box<dyn std::error::Error>> {
     let (bus, address) = private_bus()?;
     let calls = Calls::default();
     let daemon = zbus::connection::Builder::address(address.as_str())
@@ -169,6 +197,7 @@ async fn fake_daemon(
             DAEMON_PATH,
             FakeDaemon {
                 calls: calls.clone(),
+                devices,
                 refuse,
             },
         )
@@ -288,6 +317,7 @@ async fn it_ui_011_window_shows_the_session() -> R {
 }
 
 /// The preferences window shows the values of the daemon and the device limits. A toggle sends `SetSetting`.
+/// The Remove dialog removes the device that it names, also when the rows move while it is open.
 #[tokio::test(flavor = "multi_thread")]
 async fn it_set_001_qt_preferences() -> R {
     let (_bus, address, _daemon, c) = fake_daemon(false).await?;
@@ -308,7 +338,15 @@ async fn it_set_001_qt_preferences() -> R {
         "banner": false
     });
     assert_eq!(v, want);
-    assert_eq!(calls(&c), ["SetSetting open_window=true"]);
+    // The Remove dialog of "Office" was open while a new device moved its row: "Office" goes.
+    assert_eq!(err_line(&err, "qml: check-remove ")?, "Remove Office?");
+    assert_eq!(
+        calls(&c),
+        [
+            "SetSetting open_window=true",
+            "RemoveDevice manual:self-check.invalid"
+        ]
+    );
     // REQ-SET-004: "Manually" turns the transition off.
     assert_eq!(
         err_line(&err, "qml: check-manual ")?,
@@ -337,6 +375,33 @@ async fn it_set_001_qt_preferences() -> R {
             "alreadyPlayingBox"
         ])
     );
+    Ok(())
+}
+
+/// The self-check of the preferences changes nothing on a daemon with other devices than the fake one, and ends with
+/// an error: `--self-check` in the session of a user must not remove a device.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_set_001_self_check_needs_the_fake_devices() -> R {
+    // The window sorts by name: "Office" and "Studio" are the second device.
+    let first = || device("cast:1", "Attic", "172.20.0.5");
+    let office = || device("manual:172.20.0.9", "Office", "172.20.0.9");
+    let renamed = || device("manual:self-check.invalid", "Studio", "172.20.0.9");
+    for devices in [
+        vec![first()],
+        vec![first(), office()],
+        vec![
+            first(),
+            office(),
+            device("fcast:2", "Workshop", "172.20.0.6"),
+        ],
+        vec![first(), renamed()],
+    ] {
+        let (_bus, address, _daemon, c) = fake_daemon_with(false, devices).await?;
+        let (status, _, err) = run_qt(&address, &["--self-check", "--preferences"]).await?;
+        assert_eq!(calls(&c), Vec::<String>::new());
+        assert_eq!(status.code(), Some(1), "{err}");
+        assert!(err.contains("qml: check-failed: not the fake"), "{err}");
+    }
     Ok(())
 }
 

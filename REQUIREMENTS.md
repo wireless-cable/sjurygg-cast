@@ -127,7 +127,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **REQ-ARC-003 (MUST)** — Idle exit.
 > **Requirement:** The daemon exits 10 minutes after the last cast ends when no client holds it open.
 > **Acceptance:** After a cast ends and 10 minutes pass with no client, the daemon process does not exist.
-> **Tests:** `it_arc_003_idle_exit`
+> **Tests:** `it_arc_003_idle_exit`, `it_arc_003_own_calls_do_not_hold_the_daemon`
 
 > **REQ-ARC-004 (MUST)** — Language and libraries.
 > **Requirement:** The daemon and the CLI are written in Rust. FCast uses `fcast-sender-sdk`. FCast discovery uses
@@ -172,7 +172,8 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > `sjurygg-sandbox.exe`, no tool runs.
 > **Tests:** `it_arc_007_iloc_bomb_fails_in_the_memory_limit`, `it_arc_007_sandbox_hides_home_and_the_runtime_dir`,
 > `ut_arc_007_no_sandbox_fails_closed`, `ut_arc_007_prlimit_outside_usr_is_bound`,
-> `it_arc_007_received_descriptors_stay_out_of_the_sandbox`,
+> `it_arc_007_received_descriptors_stay_out_of_the_sandbox`, `it_arc_007_input_is_read_only`,
+> `it_arc_007_old_bwrap_runs_without_the_input_mount`,
 > `it_arc_007_transcode_limit_stops_a_frame_queue`, `it_arc_007_4k_transcode_in_the_sandbox`, `it_med_012_gpu_encoder_or_cpu`, (VM) `t_win_00_real_path`, (VM)
 > `t_win_01_start`, (VM) `t_win_02_read`, (VM) `t_win_03_write`, (VM) `t_win_04_network`, (VM) `t_win_05_daemon_pipe`,
 > (VM) `t_win_06_child_process`, (VM) `t_win_07_kill`, (VM) `t_win_07_memory`, (VM) `t_win_10_fail_closed`, (VM)
@@ -185,7 +186,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > device list with name, protocol, model, addresses and port.
 > **Acceptance:** A receiver that starts on the LAN shows in `sjurygg devices` within 10 s. A receiver that stops
 > leaves the list within 60 s.
-> **Tests:** (planned) IT-DSC-001
+> **Tests:** `a_browser_that_ends_starts_again`, (planned) IT-DSC-001
 
 > **REQ-DSC-002 (MUST)** — Port from the SRV record.
 > **Requirement:** The daemon takes the port from the mDNS SRV record. It never assumes port 8009 or 46899.
@@ -197,14 +198,16 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Requirement:** The daemon accepts address changes for a known device and prefers an IPv4 LAN address.
 > **Acceptance:** A device that first reports only an IPv6 ULA address and later an IPv4 address is cast to over IPv4.
 > **Tests:** `ut_dsc_003_prefers_ipv4_lan_address`, `ut_dsc_003_address_update_prefers_ipv4`,
-> `ut_dsc_003_prefers_the_lan_interface_subnet`, `ut_dsc_003_link_local_last_and_ipv4_first`
+> `ut_dsc_003_prefers_the_lan_interface_subnet`, `ut_dsc_003_link_local_last_and_ipv4_first`,
+> `ut_dsc_003_another_instance_does_not_replace_a_device`, `ut_dsc_003_the_cut_keeps_the_preferred_addresses`,
+> `ut_dsc_003_fakes_cannot_take_each_id_of_a_device`, `two_cast_instances_with_one_id_are_two_devices`
 > **Rationale:** A Google Cast device can report an IPv6 ULA address before its IPv4 address.
 
 > **REQ-DSC-010 (MUST)** — Manual device.
 > **Requirement:** The user can add a device by IP address or host name, with an optional port and protocol. The
 > daemon saves it in the settings and probes it like a discovered device.
 > **Acceptance:** A device on another subnet, added by address, shows in the menu and accepts a cast.
-> **Tests:** `dsc_010_parse_manual_addresses`, `it_dsc_010_add_list_remove_device`
+> **Tests:** `dsc_010_parse_manual_addresses`, `dsc_010_a_number_is_not_a_host_name`, `it_dsc_010_add_list_remove_device`
 
 > **REQ-DSC-011 (MUST)** — FCast pairing link and QR code.
 > **Requirement:** The user can add an FCast receiver from an `fcast://r/…` link or from a QR code image. sjurygg
@@ -212,10 +215,11 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > mDNS is not stored. sjurygg uses it for the TLS check of that connection only. When a pinned receiver shows a new
 > key, the message tells the user to add the receiver again from its link or QR code. A pairing link without `fp` adds
 > an unpinned device. REQ-DSC-012 does not apply to a connection with no fingerprint,
-> which can use FCast v3 without TLS.
+> which can use FCast v3 without TLS. sjurygg refuses a pairing link that has no address of another computer in the
+> home network. An address that the user types can be any address.
 > **Acceptance:** A link from the FCast desktop receiver adds the device. A receiver with a different certificate is
 > refused with a message.
-> **Tests:** `ut_dsc_011_pairing_link_pins_fingerprint`, `ut_dsc_011_mdns_fingerprint_follows_the_announce`, `dsc_011_mdns_fingerprint_is_not_stored`, `dsc_011_old_learned_pin_is_not_used`, `dsc_011_new_mdns_fp_connects_with_the_new_fp`, `dsc_011_fingerprint_format`, `it_dsc_011_pinned_fingerprint_needs_remove_first`, `it_dsc_011_discovered_device_is_not_removable`, `ut_dsc_011_new_key_is_marked`, `dsc_011_new_fingerprint_warns_once_per_value`, `it_dsc_011_connected_session_clears_the_key_mark`, `it_dsc_011_new_key_fails_with_key_changed`, `it_ui_030_failed_session_shows_the_reason`
+> **Tests:** `ut_dsc_011_pairing_link_pins_fingerprint`, `ut_dsc_011_pairing_link_needs_a_lan_address`, `ut_dsc_011_pairing_link_refuses_this_computer`, `ut_dsc_011_twin_check_compares_addresses`, `ut_dsc_011_mdns_fingerprint_follows_the_announce`, `dsc_011_mdns_fingerprint_is_not_stored`, `dsc_011_old_learned_pin_is_not_used`, `dsc_011_new_mdns_fp_connects_with_the_new_fp`, `dsc_011_fingerprint_format`, `it_dsc_011_pinned_fingerprint_needs_remove_first`, `it_dsc_011_discovered_device_is_not_removable`, `ut_dsc_011_new_key_is_marked`, `dsc_011_new_fingerprint_warns_once_per_value`, `it_dsc_011_connected_session_clears_the_key_mark`, `it_dsc_011_new_key_fails_with_key_changed`, `it_ui_030_failed_session_shows_the_reason`
 
 > **REQ-DSC-012 (MUST NOT)** — No protocol downgrade after pairing.
 > **Requirement:** A connection can have a fingerprint from a link or QR pin, or from the `fp` in mDNS. For such a
@@ -240,10 +244,11 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 
 > **REQ-FMI-003 (MUST)** — Device submenu.
 > **Requirement:** The entry opens a submenu with one row per device: name and protocol, and "playing" when the
-> device plays a sjurygg queue. Below the devices are "Add device by address or QR…" and, during a search,
+> device plays a sjurygg queue. The row of a device that the user added also shows its address. These rows come first.
+> Each group is sorted by name. Below the devices are "Add device by address or QR…" and, during a search,
 > "Searching…".
 > **Acceptance:** Matches mockup 1 (`Main.dc.html`).
-> **Tests:** `test_fmi_003_device_rows`, `test_fmi_003_no_device_says_searching`, `test_fmi_003_daemon_down_says_searching`, `test_fmi_003_slow_daemon_waits_at_most_1_s`, `fmi_020_labels_and_empty_list`, `fmi_020_sorted_and_capped`, (planned) MV-FMI-003
+> **Tests:** `test_fmi_003_device_rows`, `test_fmi_003_added_device_is_first_and_shows_its_address`, `fmi_003_label_detail_shows_the_address_of_an_added_device`, `fmi_003_added_device_is_first_and_shows_its_address`, `test_fmi_003_no_device_says_searching`, `test_fmi_003_daemon_down_says_searching`, `test_fmi_003_slow_daemon_waits_at_most_1_s`, `fmi_020_labels_and_empty_list`, `fmi_020_sorted_and_capped`, (planned) MV-FMI-003
 
 > **REQ-FMI-004 (MUST)** — Folder order.
 > **Requirement:** A folder adds all media files in it, sorted by name in natural order (`ep2` before `ep10`). It does
@@ -268,7 +273,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > service menu. With no device, the daemon deletes the file. In Dolphin, the entry shows only when every selected item
 > is a media file or a folder (a KIO limit).
 > **Acceptance:** A device that appears while Dolphin runs is in the next context menu.
-> **Tests:** `fmi_020_hostile_names_cannot_break_the_file`, `fmi_020_write_mode_rename_delete`, `fmi_020_tmp_symlink_is_not_followed`, `it_fmi_020_menu_follows_the_devices`, (planned) MV-FMI-020
+> **Tests:** `fmi_020_hostile_names_cannot_break_the_file`, `fmi_020_write_mode_rename_delete`, `fmi_020_tmp_symlink_is_not_followed`, `fmi_020_cut_keeps_manual_devices`, `it_fmi_020_menu_follows_the_devices`, (planned) MV-FMI-020
 > **Rationale:** KIO reads all service menus again for each context menu. The exec bit (mode 0700) prevents the "untrusted program" dialog.
 
 > **REQ-FMI-030 (MUST)** — Thunar.
@@ -333,10 +338,10 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Tests:** `heartbeat_both_ways`, `no_pong_is_lost`, `device_that_does_not_read_is_lost`
 
 > **REQ-CST-006 (MUST)** — Reconnect.
-> **Requirement:** After a lost connection, sjurygg tries 3 times to reconnect, then stops. The queue stays in memory
-> until the user stops it.
+> **Requirement:** After a lost connection, sjurygg tries 3 times to reconnect, then stops. The count of attempts
+> starts again only after a connection of 30 s or more. The queue stays in memory until the user stops it.
 > **Acceptance:** Matches the "Device lost" message in mockup 5.
-> **Tests:** `ut_cst_006_three_reconnect_attempts_then_failed`, `ut_cst_006_connection_lost_in_item_error`, `it_cst_006_reconnect_reloads_at_position`, `it_cst_006_next_while_reconnecting_is_held`, `it_cst_006_three_attempts_then_device_lost`
+> **Tests:** `ut_cst_006_three_reconnect_attempts_then_failed`, `ut_cst_006_connection_lost_in_item_error`, `it_cst_006_reconnect_reloads_at_position`, `it_cst_006_next_while_reconnecting_is_held`, `it_cst_006_three_attempts_then_device_lost`, `b4_connection_lost_after_the_last_attempt_fails`, `b4_receiver_that_closes_after_each_load_is_lost`, `it_cst_006_steady_connection_starts_the_count_again`
 
 > **REQ-CST-007 (MUST NOT)** — No volume change on load.
 > **Requirement:** sjurygg must not change the device volume when it loads media. It changes the volume only on a
@@ -431,13 +436,13 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **REQ-MED-010 (MUST)** — Transcode with ffmpeg.
 > **Requirement:** A file that the device cannot play is transcoded to H.264 and AAC by `ffmpeg`.
 > **Acceptance:** An HEVC 10-bit MKV plays on a Chromecast 3rd gen profile.
-> **Tests:** `ut_med_010_output_in_the_h264_limits_of_the_device`, `ut_med_010_ffmpeg_arguments`, `b5_only_known_demuxers`, `it_med_010_hevc_10bit_mkv_to_h264_hls`, `it_med_010_avi_transcodes`, `it_med_010_ffmpeg_that_dies_ends_the_item`, `it_med_010_hung_ffmpeg_is_stopped`, `it_med_010_exit_0_after_enomem_fails`, `it_med_010_hevc_10bit_mkv_plays_as_hls`, `it_med_010_fcast_receiver_plays_a_transcode` (FCast Receiver Desktop, `#[ignore]`)
+> **Tests:** `ut_med_010_output_in_the_h264_limits_of_the_device`, `ut_med_010_ffmpeg_arguments`, `b5_only_known_demuxers`, `it_med_010_hevc_10bit_mkv_to_h264_hls`, `it_med_010_avi_transcodes`, `it_med_010_ffmpeg_that_dies_ends_the_item`, `it_med_010_hung_ffmpeg_is_stopped`, `it_med_010_working_ffmpeg_is_not_stopped`, `it_med_010_no_progress_is_stopped_while_events_arrive`, `it_med_010_exit_0_after_enomem_fails`, `it_med_010_hevc_10bit_mkv_plays_as_hls`, `it_med_010_fcast_receiver_plays_a_transcode` (FCast Receiver Desktop, `#[ignore]`)
 
 > **REQ-MED-011 (MUST)** — Seekable transcode.
 > **Requirement:** Transcoded output is HLS with segments in a private temporary folder. The user can seek in it.
 > sjurygg deletes the folder when the item ends.
 > **Acceptance:** A seek to 01:00:00 in a transcoded file plays from that point within 10 s.
-> **Tests:** `ut_med_011_hls_folder_serves_only_playlist_and_segments`, `it_med_011_copied_audio_starts_with_the_video`, `ut_med_011_copied_audio_drops_what_is_before_the_start`, `it_med_011_seek_to_one_hour_in_a_transcode`, `it_med_011_seek_past_the_end_keeps_the_item`, `it_med_011_long_pause_restarts_the_transcode`, `b5_frame_gaps_keep_the_folder_small`, `ut_med_011_remove_stale_folders`
+> **Tests:** `ut_med_011_hls_folder_serves_only_playlist_and_segments`, `it_med_011_copied_audio_starts_with_the_video`, `ut_med_011_copied_audio_drops_what_is_before_the_start`, `it_med_011_seek_to_one_hour_in_a_transcode`, `it_med_011_seek_past_the_end_keeps_the_item`, `it_med_011_long_pause_restarts_the_transcode`, `b5_frame_gaps_keep_the_folder_small`, `ut_med_011_remove_stale_folders`, `b5_segment_link_tells_nothing_about_its_target`, `b5_playlist_link_does_not_start_the_item`, `b5_locked_folders_are_removed`, `b5_transcode_folder_has_a_size_limit`
 
 > **REQ-MED-012 (MUST)** — GPU encoding.
 > **Requirement:** sjurygg uses VAAPI or NVENC when it is available and works, and falls back to the CPU encoder.
@@ -469,7 +474,8 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Tests:** `load_on_the_wire`, `it_med_021_text_track_on_cast`, `it_med_021_embedded_track_to_webvtt`,
 > `it_med_021_side_car_rules`, `it_med_021_fcast_receiver_text_track`, `ut_med_021_language_tags`,
 > `it_med_021_selections_keep_the_pause`, `it_med_021_selection_follows_the_file`,
-> `it_med_021_stop_during_the_conversion_revokes`, `it_med_021_ass_side_car`, (planned) DT-MED-021
+> `it_med_021_stop_during_the_conversion_revokes`, `it_med_021_ass_side_car`,
+> `it_med_021_only_timing_lines_stay`, `b5_only_timing_lines_stay`, (planned) DT-MED-021
 > **Rationale:** The FUTO SDK has no track support for Google Cast.
 
 > **REQ-MED-022 (MUST)** — Picture subtitles.
@@ -505,7 +511,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Requirement:** Each queue item has a URL with a random token of at least 128 bits. The URL does not contain the
 > file path or name. The server serves only queue items.
 > **Acceptance:** A request with a wrong token or a path receives 404.
-> **Tests:** `ut_net_003_token_url_without_path`
+> **Tests:** `ut_net_003_token_url_without_path`, `b2_response_in_progress_ends_with_its_session`, `b2_response_in_progress_ends_after_a_revoke`
 
 > **REQ-NET-004 (MUST)** — LAN interface.
 > **Requirement:** The server binds to the LAN address in the same subnet as the device. It never advertises a VPN,
@@ -566,7 +572,9 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > **Tests:** `it_web_010_web_item_plays_through_the_relay`, `ut_web_010_playlists_are_rewritten`,
 > `ut_web_010_file_passes_with_range`, `ut_web_011_relay_refuses_loopback`, `names_are_strict`, `name_bytes_are_limited`,
 > `it_web_001_hls_plays_from_the_start`, `it_web_001_file_that_is_a_playlist_fails`, `playlists_are_found_in_any_form`,
-> `uri_attributes_are_all_rewritten`
+> `uri_attributes_are_all_rewritten`, `a_playlist_use_has_its_own_name`, `wide_playlists_are_playlists`,
+> `a_tag_before_the_variant_line_changes_nothing`,
+> `media_that_starts_like_a_byte_order_mark_passes`, `a_long_blank_start_is_a_playlist`
 > **Rationale:** `ffmpeg` sends a cookie to another server after a redirect. It does not
 > check TLS certificates by default. It shows its `-headers` option in `/proc/<pid>/cmdline`.
 
@@ -591,12 +599,17 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 
 > **REQ-WEB-020 (MUST)** — Home network only from a home-network page.
 > **Requirement:** `sjuryggd` allows a private address (REQ-WEB-011) only when the host of the page URL is a private
-> address too. A loopback and a link-local address stay refused. `sjuryggd` also refuses an address of an interface
-> of this PC. An address in the subnet of an interface of this PC is private, also a global IPv6 or public IPv4
-> address. When the page is on a public host, a private address is refused, also after a redirect.
+> address too. When a redirect or a playlist gives the URL, the server that sent that redirect or playlist must also
+> have a private address. A loopback and a link-local address stay refused. `sjuryggd` also refuses an address of an
+> interface of this PC. An address in the subnet of an interface of this PC is private, also a global IPv6 or public
+> IPv4 address. A global IPv6 address in the same /56 as a global IPv6 address of this PC is private too. When the
+> page is on a public host, a private address is refused, also after a redirect.
 > **Acceptance:** A page and a video on private addresses: the cast plays. A page on a public host with a video on a
-> private address: the cast fails. A public video that redirects to a private address: the cast fails.
-> **Tests:** `ut_web_020_private_needs_private_page`, `ut_web_020_classify_local_subnets`, `it_web_020_home_network_only_from_a_home_page`
+> private address: the cast fails. A public video that redirects to a private address: the cast fails. A page on a
+> private address with a public video that redirects to a private address: the cast fails.
+> **Tests:** `ut_web_020_private_needs_private_page`, `ut_web_020_classify_local_subnets`, `it_web_020_home_network_only_from_a_home_page`,
+> `ut_web_020_classify_embedded_ipv4_on_an_interface`, `ut_web_020_no_interface_list_refuses`,
+> `ut_web_020_a_public_playlist_gives_no_private_name`
 > **Rationale:** A hostile page could otherwise make the PC or the TV send a request to the router.
 
 ### 9.3 Cookies
@@ -709,7 +722,7 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > **Requirement:** For entries without a submenu (Thunar, Open With, CLI without `--device`), a small dialog lists the
 > devices and "Add device by address or QR…".
 > **Acceptance:** As stated.
-> **Tests:** `ui_040_rows_are_sorted_and_labelled`, `ui_040_no_devices_no_rows`, `ui_040_command_line`, `ui_040_explain`, `ui_040_files_text`, `ui_040_cast_target_rule`, (planned) MV-UI-040
+> **Tests:** `ui_040_rows_are_sorted_and_labelled`, `ui_040_added_device_is_first_and_shows_its_address`, `ui_040_no_devices_no_rows`, `ui_040_command_line`, `ui_040_explain`, `ui_040_files_text`, `ui_040_cast_target_rule`, (planned) MV-UI-040
 
 ## 11. Settings and preferences
 
@@ -717,7 +730,7 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > **Requirement:** A preferences window has the groups Playback, Conversion, Devices and Network (mockup 8, part B). On
 > GNOME it uses libadwaita, on KDE Kirigami.
 > **Acceptance:** Matches mockup 8.
-> **Tests:** `ut_set_001_values_from_get_settings`, `ut_set_001_widget_values_to_set_setting`, `ut_set_001_device_limits`, `ut_set_001_refused_text_has_the_range`, `it_set_001_qt_preferences`, (planned) MV-SET-001, with the AT-SPI tool `tests/a11y/run.sh`
+> **Tests:** `ut_set_001_values_from_get_settings`, `ut_set_001_widget_values_to_set_setting`, `ut_set_001_device_limits`, `ut_set_001_refused_text_has_the_range`, `it_set_001_qt_preferences`, `it_set_001_self_check_needs_the_fake_devices`, (planned) MV-SET-001, with the AT-SPI tool `tests/a11y/run.sh`
 
 > **REQ-SET-002 (MUST)** — Device already playing.
 > **Requirement:** A setting with the values Ask, Add to queue and Replace. The default is Ask.
@@ -789,8 +802,8 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 > **Requirement:** An ebuild in an overlay installs the daemon, the CLI, both front-ends and all file-manager
 > integrations into the system folders.
 > **Acceptance:** `emerge` on a Gentoo machine gives a working "Cast to Device" in Nautilus.
-> **Tests:** MV-PKG-001 (manual: `emerge` of `packaging/gentoo` as root). Build check without root: `ebuild
-> sjurygg-9999.ebuild clean compile install` with `PORTAGE_USERNAME` and `PORTAGE_GRPNAME` of the user.
+> **Tests:** MV-PKG-001 (manual: `emerge` of `media-video/sjurygg` from the overlay `wireless` as root). The project
+> of the overlay does the build check.
 
 > **REQ-PKG-002 (MUST)** — Flatpak.
 > **Requirement:** A Flatpak for Flathub. The app offers "Install file-manager integration", because Flatpak cannot

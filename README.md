@@ -154,15 +154,9 @@ Ubuntu 24.04 has no Kirigami for Qt 6, so there is no `sjurygg-kde` for it.
 
 ### Install on Gentoo
 
-The overlay in `packaging/gentoo` has the live ebuild `media-video/sjurygg-9999`, which builds the `main` branch. As
-root, in the root folder of the repository:
-
-```sh
-mkdir -p /etc/portage/repos.conf
-printf '[sjurygg]\nlocation = %s/packaging/gentoo\n' "$PWD" > /etc/portage/repos.conf/sjurygg.conf
-echo 'media-video/sjurygg **' >> /etc/portage/package.accept_keywords/sjurygg
-emerge --ask media-video/sjurygg
-```
+The overlay [`wireless`](https://github.com/wireless-cable/wireless-overlay) has the package `media-video/sjurygg`: the
+releases, and a live ebuild that builds the `main` branch. Its [README](https://github.com/wireless-cable/wireless-overlay#install)
+has the install steps.
 
 | USE flag | Default | What it does |
 |---|---|---|

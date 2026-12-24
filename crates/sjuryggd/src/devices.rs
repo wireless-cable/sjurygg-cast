@@ -25,6 +25,9 @@ pub struct Device {
     /// (ARCHITECTURE.md §3.5).
     pub fingerprint: Option<String>,
     pub manual: bool,
+    /// The prefix and the raw mDNS instance name of a discovered device, from [`instance`]. Not cleaned: it stays in
+    /// the registry.
+    pub instance: Option<String>,
 }
 
 impl Device {
@@ -58,12 +61,32 @@ pub fn make_id(prefix: &str, raw: &str) -> String {
     format!("{prefix}:{}", sanitize_name(raw))
 }
 
+/// The key of an mDNS instance: two raw names that give the same [`make_id`] are two instances.
+pub fn instance(prefix: &str, raw: &str) -> String {
+    format!("{prefix}:{raw}")
+}
+
+/// The ID number `n` for a device whose usual ID belongs to another mDNS instance: the usual ID and a hash of the raw
+/// name, so it is the same at each start. Another `n` gives another hash.
+fn own_id(id: &str, instance: &str, n: usize) -> String {
+    // FNV-1a.
+    let bytes = instance.bytes().chain(std::iter::repeat_n(b'~', n));
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("{id}~{hash:016x}")
+}
+
 /// The "new key" warning comes at most once in this time for each manual device. The other ones log at debug.
 const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Most discovered devices in the registry: an mDNS flood from the LAN cannot fill the memory
 /// and the menus. Manual devices do not count. A home has far fewer.
 pub const MAX_DISCOVERED: usize = 256;
+
+/// Most addresses of a discovered device. A real device has a few: one IPv4 address, and some IPv6 addresses for each
+/// network prefix.
+const MAX_ADDRESSES: usize = 16;
 
 #[derive(Debug, Default)]
 pub struct Registry {
@@ -119,7 +142,10 @@ impl Registry {
     /// Adds or updates a discovered device. Its fingerprint is the `fp` of this announce: sjurygg does not store it
     /// (REQ-DSC-011). A manual device with a link pin at the same address and port gets the "new key" mark when the
     /// `fp` is another one. Returns true when the list changed.
-    pub fn upsert(&mut self, d: Device) -> bool {
+    ///
+    /// A known device keeps its ID: another mDNS instance with the same ID gets an ID of its own ([`own_id`]) and
+    /// keeps it until it goes, also when the first device goes earlier.
+    pub fn upsert(&mut self, mut d: Device) -> bool {
         if let Some(fp) = &d.fingerprint {
             let pinned: Vec<(String, String)> = self
                 .devices
@@ -147,6 +173,22 @@ impl Registry {
                 }
             }
         }
+        if let Some(i) = &d.instance {
+            // The usual ID, then the own ones. A LAN host can announce names that are the text of own IDs. There are
+            // more IDs than discovered devices, so one is free.
+            let ids = || {
+                std::iter::once(d.id.clone())
+                    .chain((0..MAX_DISCOVERED).map(|n| own_id(&d.id, i, n)))
+            };
+            let owner = |id: &String| self.devices.get(id).map(|m| &m.instance);
+            let Some(id) = ids()
+                .find(|id| owner(id) == Some(&d.instance))
+                .or_else(|| ids().find(|id| owner(id).is_none()))
+            else {
+                return false;
+            };
+            d.id = id;
+        }
         if self.devices.get(&d.id) == Some(&d) {
             return false;
         }
@@ -170,13 +212,13 @@ impl Registry {
         true
     }
 
-    /// Removes a discovered device. Manual devices stay. Returns true when the list changed.
-    pub fn remove_discovered(&mut self, id: &str) -> bool {
-        if self.devices.get(id).is_some_and(|d| !d.manual) {
-            self.devices.remove(id);
-            return true;
-        }
-        false
+    /// Removes the discovered device of an mDNS instance ([`instance`]). Manual devices stay. Returns true when the
+    /// list changed.
+    pub fn remove_discovered(&mut self, instance: &str) -> bool {
+        let before = self.devices.len();
+        self.devices
+            .retain(|_, d| d.manual || d.instance.as_deref() != Some(instance));
+        self.devices.len() != before
     }
 
     /// A session connected with `fp`: the TLS handshake proved the key. When `fp` is the pin of `id`, the "new key"
@@ -224,10 +266,20 @@ fn ports(m: &ManualDevice) -> Vec<u16> {
     }
 }
 
-/// Two entries that can reach the same receiver: the same address text and a common port.
+/// The IP address of a manual device, with an IPv4-mapped IPv6 address as IPv4. `None` for a host name.
+fn manual_ip(m: &ManualDevice) -> Option<IpAddr> {
+    Some(m.address.parse::<IpAddr>().ok()?.to_canonical())
+}
+
+/// Two entries that can reach the same receiver: the same IP address (in any spelling) or host name, and a common
+/// port.
 /// ponytail: a host name and an IP address of one receiver do not match.
 pub fn same_endpoint(a: &ManualDevice, b: &ManualDevice) -> bool {
-    a.address == b.address && ports(a).iter().any(|p| ports(b).contains(p))
+    let same = match (manual_ip(a), manual_ip(b)) {
+        (None, None) => a.address == b.address,
+        (a, b) => a == b,
+    };
+    same && ports(a).iter().any(|p| ports(b).contains(p))
 }
 
 pub fn manual_id(m: &ManualDevice) -> String {
@@ -238,7 +290,7 @@ pub fn manual_id(m: &ManualDevice) -> String {
 }
 
 fn from_manual(m: &ManualDevice) -> Device {
-    let ip = m.address.parse::<IpAddr>().ok();
+    let ip = manual_ip(m);
     Device {
         id: manual_id(m),
         name: sanitize_name(m.name.as_deref().unwrap_or(&m.address)),
@@ -248,16 +300,30 @@ fn from_manual(m: &ManualDevice) -> Device {
         port: m.port,
         fingerprint: m.fcast_fingerprint.clone(),
         manual: true,
+        instance: None,
     }
 }
 
-/// A discovered device with only its LAN addresses: the addresses of `manager::lan_address`
-/// (private IPv4, link-local, IPv6 ULA), and the addresses in a subnet of `lan`. An mDNS announce can name any
-/// address: an internet host or a local port. A private address stays also behind an mDNS reflector, a bridge, a
-/// bond or a VLAN that `lan` does not list. `None` when no address stays.
+/// An address of `manager::lan_address` (private IPv4, link-local, IPv6 ULA) or in a subnet of `lan`. A private
+/// address counts also behind an mDNS reflector, a bridge, a bond or a VLAN that `lan` does not list.
+fn is_lan(a: IpAddr, lan: &[LocalNet]) -> bool {
+    crate::manager::lan_address(a) || lan.iter().any(|&n| in_net(a, n))
+}
+
+/// A discovered device with only its LAN addresses ([`is_lan`]). An mDNS announce can name any address: an internet
+/// host or a local port. Above [`MAX_ADDRESSES`], the addresses that [`preferred_address`] selects first stay. `None`
+/// when no address stays.
 pub fn on_lan(mut d: Device, lan: &[LocalNet]) -> Option<Device> {
-    d.addresses
-        .retain(|&a| crate::manager::lan_address(a) || lan.iter().any(|&n| in_net(a, n)));
+    d.addresses.retain(|&a| is_lan(a, lan));
+    if d.addresses.len() > MAX_ADDRESSES {
+        let mut rest = std::mem::take(&mut d.addresses);
+        while d.addresses.len() < MAX_ADDRESSES
+            && let Some(a) = preferred_address(&rest, lan)
+        {
+            d.addresses.push(a);
+            rest.retain(|&r| r != a);
+        }
+    }
     (!d.addresses.is_empty()).then_some(d)
 }
 
@@ -341,10 +407,17 @@ fn split_host_port(s: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
-/// RFC 1123 host name: labels of letters, digits and hyphens, at most 253 characters.
+/// RFC 1123 host name: labels of letters, digits and hyphens, at most 253 characters. The last label is not a
+/// number (decimal, octal or `0x`): `getaddrinfo` reads such a name as an IPv4 address.
 fn is_host_name(s: &str) -> bool {
     let s = s.strip_suffix('.').unwrap_or(s);
+    let last = s.rsplit('.').next().unwrap_or(s).to_ascii_lowercase();
+    let number = match last.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => last.bytes().all(|b| b.is_ascii_digit()),
+    };
     !s.is_empty()
+        && !number
         && s.len() <= 253
         && s.split('.').all(|l| {
             (1..=63).contains(&l.len())
@@ -371,13 +444,31 @@ pub fn valid_fingerprint(fp: &str) -> bool {
             .is_some_and(|v| v % 4 == 0)
 }
 
+/// The address to use from a pairing link. The addresses come from the maker of the link, not from the user, so only a
+/// LAN address counts ([`is_lan`]), and not an address of this computer (a local service). `own`: the interfaces of this computer. When it is not readable, no address passes: the link
+/// could name this computer, and the user can add the device later or type its address.
+fn link_address(
+    all: &[IpAddr],
+    lan: &[LocalNet],
+    own: std::io::Result<Vec<LocalNet>>,
+) -> Result<IpAddr, String> {
+    let own = own.map_err(|e| format!("cannot read the network interfaces: {e}"))?;
+    let usable: Vec<IpAddr> = all
+        .iter()
+        .map(IpAddr::to_canonical)
+        .filter(|&a| is_lan(a, lan) && !own.iter().any(|&(o, _)| o == a))
+        .collect();
+    preferred_address(&usable, lan)
+        .ok_or_else(|| "the link has no LAN address of another computer".into())
+}
+
 /// An FCast pairing link, parsed by the SDK. sjurygg pins the fingerprint of the link. A link without `fp` adds an
 /// unpinned device (REQ-DSC-011).
 fn parse_link(link: &str) -> Result<ManualDevice, String> {
     let info = fcast_sender_sdk::device::device_info_from_url(link.to_string())
         .ok_or("not a valid FCast link")?;
     let addresses: Vec<IpAddr> = info.addresses.iter().map(Into::into).collect();
-    let address = preferred_address(&addresses, &lan()).ok_or("the link has no address")?;
+    let address = link_address(&addresses, &lan(), crate::webfetch::local_nets())?;
     let fp = info.txt_records.get("fp").filter(|f| !f.is_empty());
     if fp.is_some_and(|f| !valid_fingerprint(f)) {
         return Err("the fingerprint of the link is not a SHA-256 hash in base64".into());
@@ -406,6 +497,7 @@ pub(crate) mod tests {
             port: Some(46899),
             fingerprint: fp.map(Into::into),
             manual: false,
+            instance: Some(id.into()),
         }
     }
 
@@ -489,6 +581,84 @@ pub(crate) mod tests {
         assert!(r.upsert(discovered("fcast:new", &a, None)));
     }
 
+    /// REQ-DSC-003, B3: an announce of another mDNS instance with the same cleaned ID does not replace a known device,
+    /// and its goodbye does not remove it. The second device gets its own ID and keeps it when the first one goes.
+    #[test]
+    fn ut_dsc_003_another_instance_does_not_replace_a_device() {
+        let raw = |raw: &str, last: u8, fp: &str| {
+            let mut d = discovered(
+                &make_id("fcast", raw),
+                &[IpAddr::from([172, 20, 0, last])],
+                Some(fp),
+            );
+            d.instance = Some(instance("fcast", raw));
+            d
+        };
+        let fp = |r: &Registry, id: &str| r.get(id).and_then(|d| d.fingerprint.clone());
+        let (tv, other) = ("fcast:TV", "TV\u{200b}");
+        let mut r = Registry::default();
+        assert!(r.upsert(raw("TV", 7, "aa")));
+        assert!(r.upsert(raw(other, 66, "ee")));
+        assert_eq!(fp(&r, tv).as_deref(), Some("aa"), "the first device stays");
+        let second = own_id(tv, &instance("fcast", other), 0);
+        assert_eq!(fp(&r, &second).as_deref(), Some("ee"), "its own ID");
+        assert!(!r.upsert(raw(other, 66, "ee")), "no change");
+        // The same instance changes its address and its key.
+        assert!(r.upsert(raw("TV", 8, "bb")));
+        assert_eq!(fp(&r, tv).as_deref(), Some("bb"));
+        assert_eq!(r.iter().count(), 2);
+        // The goodbye of the second one keeps the first one.
+        assert!(r.remove_discovered(&instance("fcast", other)));
+        assert_eq!(fp(&r, tv).as_deref(), Some("bb"));
+        // The first one goes: the second one keeps its ID, and the first one gets its ID again.
+        assert!(r.upsert(raw(other, 66, "ee")));
+        assert!(r.remove_discovered(&instance("fcast", "TV")));
+        assert!(r.upsert(raw(other, 67, "ee")));
+        assert_eq!((fp(&r, tv), r.iter().count()), (None, 1));
+        assert!(r.upsert(raw("TV", 7, "aa")));
+        assert_eq!(fp(&r, tv).as_deref(), Some("aa"));
+        // A name with the text of the second ID does not replace the second device.
+        let text = second.trim_start_matches("fcast:");
+        assert!(r.upsert(raw(text, 68, "dd")));
+        assert_eq!(fp(&r, &second).as_deref(), Some("ee"));
+    }
+
+    /// B3: a fake that takes the usual ID, and more fakes whose names are the text of the next IDs of the real device,
+    /// do not keep the real device out. The real device keeps its ID when a fake goes.
+    #[test]
+    fn ut_dsc_003_fakes_cannot_take_each_id_of_a_device() {
+        let raw = |raw: &str| {
+            let mut d = discovered(&make_id("fcast", raw), &[], None);
+            d.instance = Some(instance("fcast", raw));
+            d
+        };
+        let real = "TV\u{200b}";
+        let id_of = |r: &Registry| {
+            let i = instance("fcast", real);
+            let mut ids = r.iter().filter(|d| d.instance.as_ref() == Some(&i));
+            (ids.next().map(|d| d.id.clone()), ids.count())
+        };
+        // Each round, one more fake has the name of the ID that the real device got in the round before.
+        let mut fakes = vec!["TV".to_owned()];
+        for round in 0..20 {
+            let mut r = Registry::default();
+            for f in &fakes {
+                assert!(r.upsert(raw(f)), "round {round}: {f}");
+            }
+            assert!(r.upsert(raw(real)), "round {round}: the real device");
+            let (Some(id), 0) = id_of(&r) else {
+                panic!("round {round}: not one entry");
+            };
+            assert_eq!(r.iter().count(), fakes.len() + 1);
+            for f in &fakes {
+                assert!(r.remove_discovered(&instance("fcast", f)));
+                assert!(!r.upsert(raw(real)), "no change");
+            }
+            assert_eq!(id_of(&r), (Some(id.clone()), 0), "round {round}");
+            fakes.push(id.trim_start_matches("fcast:").to_owned());
+        }
+    }
+
     /// A discovered device keeps only LAN addresses (private, link-local, ULA, or a subnet of a
     /// LAN interface). A device with only an internet or loopback address is not added.
     #[test]
@@ -513,6 +683,32 @@ pub(crate) mod tests {
         let public = [(IpAddr::from([203, 0, 113, 1]), 24)];
         let d = on_lan(discovered("cast:TV", &[far, lo], None), &public);
         assert_eq!(d.map(|d| d.addresses), Some(vec![far]));
+    }
+
+    /// B3: a discovered device keeps at most [`MAX_ADDRESSES`] addresses, the ones that a cast prefers. The order of
+    /// the announce does not change the result.
+    #[test]
+    fn ut_dsc_003_the_cut_keeps_the_preferred_addresses() {
+        let v6 = |net: u16, n: u16| IpAddr::from([net, 0, 0, 0, 0, 0, 0, n]);
+        let lan = [(IpAddr::from([172, 20, 0, 3]), 24), (v6(0xfd01, 1), 64)];
+        let v4 = IpAddr::from([172, 20, 0, 9]);
+        let near = v6(0xfd01, 9);
+        let mut all: Vec<IpAddr> = (1..500).map(|n| v6(0xfe80, n)).collect();
+        all.extend((1..500).map(|n| v6(0xfd00, n)));
+        all.extend([near, v4]);
+        let cut = |all: &[IpAddr]| {
+            on_lan(discovered("cast:TV", all, None), &lan)
+                .map(|d| d.addresses)
+                .unwrap_or_default()
+        };
+        let kept = cut(&all);
+        assert_eq!(kept.len(), MAX_ADDRESSES);
+        assert_eq!(kept[..3], [v4, near, v6(0xfd00, 1)]);
+        assert!(!kept.iter().any(|&a| is_link_local(a)), "{kept:?}");
+        all.reverse();
+        assert_eq!(cut(&all), kept, "another order");
+        // Only link-local addresses: they stay usable.
+        assert_eq!(cut(&all[502..]).len(), MAX_ADDRESSES);
     }
 
     #[test]
@@ -710,6 +906,42 @@ pub(crate) mod tests {
         assert_eq!(make_id("fcast", "TV\n\u{1b}x"), "fcast:TVx");
     }
 
+    /// REQ-DSC-011: two spellings of one IP address are one endpoint, so a second entry cannot go round a pin. The
+    /// "new key" mark also finds a manual device with another spelling.
+    #[test]
+    fn ut_dsc_011_twin_check_compares_addresses() -> Result<(), String> {
+        let twin =
+            |a: &str, b: &str| Ok::<_, String>(same_endpoint(&parse_manual(a)?, &parse_manual(b)?));
+        for (a, b) in [
+            ("fd00::1", "FD00:0::1"),
+            ("fd00::1", "[fd00:0:0:0:0:0:0:1]:46899"),
+            ("172.20.0.7", "::ffff:172.20.0.7"),
+            ("172.20.0.7", "[::ffff:ac14:7]:46899"),
+            ("tv.lan", "tv.lan"),
+        ] {
+            assert!(twin(a, b)? && twin(b, a)?, "{a} {b}");
+        }
+        for (a, b) in [
+            ("fd00::1", "fd00::2"),
+            ("172.20.0.7", "::ffff:172.20.0.8"),
+            ("tv.lan", "tv2.lan"),
+            ("cast://172.20.0.7", "fcast://::ffff:172.20.0.7"),
+        ] {
+            assert!(!twin(a, b)?, "{a} {b}");
+        }
+        let mut m = parse_manual("fcast://[::ffff:172.20.0.7]:46899")?;
+        m.fcast_fingerprint = Some("aa".into());
+        let mut r = Registry::default();
+        r.set_manual(std::slice::from_ref(&m));
+        r.upsert(discovered(
+            "fcast:TV",
+            &[IpAddr::from([172, 20, 0, 7])],
+            Some("bb"),
+        ));
+        assert!(r.key_changed(&manual_id(&m)));
+        Ok(())
+    }
+
     #[test]
     fn dsc_010_parse_manual_addresses() {
         let ok = |s: &str| parse_manual(s).map(|m| (m.address, m.port, m.protocol));
@@ -756,6 +988,116 @@ pub(crate) mod tests {
         ] {
             assert!(parse_manual(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// REQ-DSC-011, B1: a pairing link gives only a LAN address. A link with only an internet, loopback or unspecified
+    /// address is refused. The same address stays permitted when the user types it.
+    #[test]
+    fn ut_dsc_011_pairing_link_needs_a_lan_address() -> Result<(), Box<dyn std::error::Error>> {
+        let link = |addresses: &[&str]| {
+            fcast_protocol::FCastNetworkConfig {
+                name: "Desk".into(),
+                addresses: addresses.iter().map(|a| (*a).into()).collect(),
+                services: vec![fcast_protocol::FCastService {
+                    port: 46899,
+                    r#type: 0,
+                }],
+                txt: None,
+            }
+            .to_url()
+        };
+        for far in [
+            "8.8.8.8",
+            "2001:4860:4860::8888",
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:8.8.8.8",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(parse_manual(&link(&[far])?).is_err(), "{far}");
+            assert_eq!(parse_manual(far)?.address, far, "typed");
+        }
+        assert!(parse_manual(&link(&[])?).is_err(), "no address");
+        for (all, want) in [
+            // The addresses of a receiver with loopback, a global IPv6 address and the LAN.
+            (
+                &["127.0.0.1", "::1", "2001:4860::7", "fe80::7", "172.20.0.7"][..],
+                "172.20.0.7",
+            ),
+            (&["8.8.8.8", "fd00::7"], "fd00::7"),
+            (&["fe80::7"], "fe80::7"),
+            (&["169.254.0.7"], "169.254.0.7"),
+            (&["::ffff:172.20.0.7"], "172.20.0.7"),
+        ] {
+            assert_eq!(parse_manual(&link(all)?)?.address, want, "{all:?}");
+        }
+        Ok(())
+    }
+
+    /// `getaddrinfo` reads a name whose last label is a number as an IPv4 address (`172.20.7` is 172.20.0.7), so such
+    /// a name would go round the twin check. It is not a host name.
+    #[test]
+    fn dsc_010_a_number_is_not_a_host_name() {
+        for bad in [
+            "2886991879",
+            "172.20.7",
+            "0xac.0x14.0.7",
+            "0XAC140007",
+            "0254.20.0.7",
+            "172.20.0.7.",
+            "tv.7",
+            "tv.0x",
+            "cast://172.20.7:8009",
+        ] {
+            assert!(parse_manual(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "tv.lan",
+            "7tv",
+            "7.lan",
+            "0xtv",
+            "tv-7",
+            "0xac.lan.",
+            "face",
+        ] {
+            assert!(parse_manual(good).is_ok(), "{good}");
+        }
+    }
+
+    /// REQ-DSC-011, B1: a pairing link cannot name an address of this computer. The user can type it.
+    #[test]
+    fn ut_dsc_011_pairing_link_refuses_this_computer() -> Result<(), Box<dyn std::error::Error>> {
+        for (own, _) in crate::webfetch::local_nets()? {
+            let link = fcast_protocol::FCastNetworkConfig {
+                name: "Desk".into(),
+                addresses: vec![own.to_string()],
+                services: vec![fcast_protocol::FCastService {
+                    port: 46899,
+                    r#type: 0,
+                }],
+                txt: None,
+            };
+            assert!(parse_manual(&link.to_url()?).is_err(), "{own}");
+            assert!(parse_manual(&own.to_string()).is_ok(), "typed {own}");
+        }
+        // A machine with only loopback has no such address, so also with a given list.
+        let ip = |s: &str| s.parse::<IpAddr>();
+        let own = || Ok(vec![(ip("172.20.0.3")?, 24), (ip("fe80::3")?, 64)]);
+        let (this, other) = (ip("172.20.0.3")?, ip("fd00::7")?);
+        let of = |all: &[IpAddr], own: Result<Vec<LocalNet>, std::net::AddrParseError>| {
+            link_address(all, &[], own.map_err(std::io::Error::other))
+        };
+        for bad in ["172.20.0.3", "::ffff:172.20.0.3", "fe80::3"] {
+            assert!(of(&[ip(bad)?], own()).is_err(), "{bad}");
+        }
+        assert_eq!(of(&[this, other], own()), Ok(other));
+        assert_eq!(of(&[this], Ok(vec![])), Ok(this), "control");
+        // Without the list, an address of this computer is not known.
+        let unread = Err(std::io::Error::other("no list"));
+        assert!(link_address(&[other], &[], unread).is_err());
+        Ok(())
     }
 
     #[test]
@@ -809,6 +1151,7 @@ mod old_pins {
             port: Some(46899),
             fingerprint: Some(fp.into()),
             manual: false,
+            instance: Some("fcast:TV".into()),
         }
     }
 

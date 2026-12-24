@@ -4,7 +4,6 @@
 //! FCast uses the SDK browser. The SDK browses `_googlecast._tcp` only with its feature `chromecast`, which sjurygg
 //! does not use (REQ-ARC-004). So Google Cast uses `mdns-sd`, the crate that the SDK browser is built on.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -14,11 +13,12 @@ use sjurygg_core::device::sanitize_name;
 use sjurygg_core::settings::Protocol;
 use tokio::sync::mpsc::Sender;
 
-use crate::devices::{Device, make_id};
+use crate::devices::{Device, instance, make_id};
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Up(Device),
+    /// The mDNS instance that went ([`instance`]).
     Down(String),
 }
 
@@ -28,71 +28,100 @@ const CAST_SERVICE: &str = "_googlecast._tcp.local.";
 /// ponytail: a dropped `Down` keeps a device in the list until its next announce or a restart.
 pub const QUEUE: usize = 1024;
 
-/// Most mDNS names that the Google Cast browser keeps for the removal event. Above it, a new name gets no `Down`.
-const MAX_NAMES: usize = 4 * crate::devices::MAX_DISCOVERED;
-
-/// Keeps the browsers alive. Drop it to stop discovery.
-pub struct Discovery {
-    _cast: Option<mdns_sd::ServiceDaemon>,
-    /// Without discovery: the sender stays, so the daemon does not stop for "discovery stopped".
-    _tx: Option<Sender<Event>>,
-}
+/// The time before a browser that ended starts again.
+const RESTART: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Starts both browsers. Events go to `tx`. With `SJURYGG_NO_DISCOVERY=1` in the environment, no browser starts
 /// (no socket on 0.0.0.0, so no firewall prompt in a Windows test run). Added devices still work.
-pub fn start(tx: Sender<Event>) -> Result<Discovery, String> {
+pub fn start(tx: Sender<Event>) -> Result<(), String> {
     start_with(
         tx,
         std::env::var_os("SJURYGG_NO_DISCOVERY").is_some_and(|v| v == "1"),
     )
 }
 
-fn start_with(tx: Sender<Event>, off: bool) -> Result<Discovery, String> {
+fn start_with(tx: Sender<Event>, off: bool) -> Result<(), String> {
     if off {
         tracing::info!("discovery is off (SJURYGG_NO_DISCOVERY=1)");
-        return Ok(Discovery {
-            _cast: None,
-            _tx: Some(tx),
-        });
+        return Ok(());
     }
     // REQ-ARC-004: the one context of the daemon.
-    crate::backend::fcast_context()?.start_discovery(Arc::new(FcastHandler(tx.clone())));
-    let cast = mdns_sd::ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
-    let rx = cast
-        .browse(CAST_SERVICE)
-        .map_err(|e| format!("mDNS browse: {e}"))?;
-    tokio::spawn(async move {
-        // mDNS full name to device ID, for the removal event.
-        let mut ids: HashMap<String, String> = HashMap::new();
-        while let Ok(ev) = rx.recv_async().await {
-            match ev {
-                mdns_sd::ServiceEvent::ServiceResolved(s) => {
-                    let addrs = s.addresses.iter().map(|a| a.to_ip_addr()).collect();
-                    let d = cast_device(
-                        &s.fullname,
-                        s.get_property_val_str("fn"),
-                        s.get_property_val_str("id"),
-                        addrs,
-                        s.port,
-                    );
-                    if ids.len() < MAX_NAMES || ids.contains_key(&s.fullname) {
-                        ids.insert(s.fullname.clone(), d.id.clone());
-                    }
-                    let _ = tx.try_send(Event::Up(d));
-                }
-                mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
-                    if let Some(id) = ids.remove(&fullname) {
-                        let _ = tx.try_send(Event::Down(id));
-                    }
-                }
-                _ => {}
-            }
+    let fcast = crate::backend::fcast_context()?;
+    let events = tx.clone();
+    tokio::spawn(keep_browsing("FCast", move || {
+        // The SDK drops the handler when its browser ends.
+        let (_alive, ended) = tokio::sync::oneshot::channel();
+        let tx = events.clone();
+        fcast.start_discovery(Arc::new(FcastHandler { tx, _alive }));
+        async {
+            let _ = ended.await;
         }
-    });
-    Ok(Discovery {
-        _cast: Some(cast),
-        _tx: None,
-    })
+    }));
+    let mut first = Some(cast_browser()?);
+    tokio::spawn(keep_browsing("Google Cast", move || {
+        browse_cast(tx.clone(), first.take().map_or_else(cast_browser, Ok))
+    }));
+    Ok(())
+}
+
+/// Runs `browse` again each time it ends. The thread of `mdns-sd` 0.20.3 panics on a truncated HINFO record, so one
+/// packet from the LAN ends both browsers. The wait limits the restarts and the log lines when such packets go on.
+/// ponytail: a device that leaves in the wait stays in the list until the daemon stops. The restart can go when the
+/// SDK uses `mdns-sd` 0.21.2 or later, which has no such panic.
+async fn keep_browsing<F: Future<Output = ()>>(service: &str, mut browse: impl FnMut() -> F) {
+    loop {
+        browse().await;
+        tracing::warn!(
+            "the {service} discovery stopped: it starts again in {} s",
+            RESTART.as_secs()
+        );
+        tokio::time::sleep(RESTART).await;
+    }
+}
+
+type CastBrowser = (
+    mdns_sd::ServiceDaemon,
+    mdns_sd::Receiver<mdns_sd::ServiceEvent>,
+);
+
+fn cast_browser() -> Result<CastBrowser, String> {
+    let cast = mdns_sd::ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
+    let rx = cast.browse(CAST_SERVICE).map_err(|e| {
+        // The thread and its sockets do not end with the handle.
+        let _ = cast.shutdown();
+        format!("mDNS browse: {e}")
+    })?;
+    Ok((cast, rx))
+}
+
+/// Sends the events of `browser` to `tx`. Returns when the browser ends.
+async fn browse_cast(tx: Sender<Event>, browser: Result<CastBrowser, String>) {
+    let (_cast, rx) = match browser {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("{e}");
+            return;
+        }
+    };
+    while let Ok(ev) = rx.recv_async().await {
+        match ev {
+            mdns_sd::ServiceEvent::ServiceResolved(s) => {
+                let addrs = s.addresses.iter().map(|a| a.to_ip_addr()).collect();
+                let d = cast_device(
+                    &s.fullname,
+                    s.get_property_val_str("fn"),
+                    s.get_property_val_str("id"),
+                    addrs,
+                    s.port,
+                );
+                let _ = tx.try_send(Event::Up(d));
+            }
+            mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
+                let _ = tx.try_send(Event::Down(instance("cast", &fullname)));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A Google Cast device from its mDNS data. The ID is the `id` TXT value, else the mDNS full name. The name is the
@@ -104,7 +133,7 @@ fn cast_device(
     addresses: Vec<IpAddr>,
     port: u16,
 ) -> Device {
-    let instance = fullname
+    let label = fullname
         .strip_suffix(&format!(".{CAST_SERVICE}"))
         .unwrap_or(fullname);
     Device {
@@ -112,13 +141,14 @@ fn cast_device(
         name: friendly
             .map(sanitize_name)
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| sanitize_name(instance)),
+            .unwrap_or_else(|| sanitize_name(label)),
         protocol: Some(Protocol::Cast),
         addresses,
         host: None,
         port: Some(port),
         fingerprint: None,
         manual: false,
+        instance: Some(instance("cast", fullname)),
     }
 }
 
@@ -137,36 +167,35 @@ fn fcast_device(info: DeviceInfo) -> Device {
             .filter(|f| crate::devices::valid_fingerprint(f))
             .cloned(),
         manual: false,
+        instance: Some(instance("fcast", &info.name)),
     }
 }
 
-struct FcastHandler(Sender<Event>);
+struct FcastHandler {
+    tx: Sender<Event>,
+    /// Closes its channel when the SDK drops the handler.
+    _alive: tokio::sync::oneshot::Sender<()>,
+}
 
 impl DeviceDiscovererEventHandler for FcastHandler {
     fn device_available(&self, info: DeviceInfo) {
-        let _ = self.0.try_send(Event::Up(fcast_device(info)));
+        let _ = self.tx.try_send(Event::Up(fcast_device(info)));
     }
     fn device_removed(&self, name: String) {
-        let _ = self.0.try_send(Event::Down(make_id("fcast", &name)));
+        let _ = self.tx.try_send(Event::Down(instance("fcast", &name)));
     }
     fn device_changed(&self, info: DeviceInfo) {
-        let _ = self.0.try_send(Event::Up(fcast_device(info)));
+        let _ = self.tx.try_send(Event::Up(fcast_device(info)));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    /// SJURYGG_NO_DISCOVERY=1: no browser, and the channel stays open (the daemon goes on).
+    /// SJURYGG_NO_DISCOVERY=1: no browser has a sender.
     #[tokio::test]
     async fn discovery_can_be_off() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(super::QUEUE);
-        let d = super::start_with(tx, true);
-        assert!(d.as_ref().is_ok_and(|d| d._cast.is_none()));
-        assert_eq!(
-            rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        );
-        drop(d);
+        assert_eq!(super::start_with(tx, true), Ok(()));
         assert_eq!(
             rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
@@ -174,6 +203,51 @@ mod tests {
     }
 
     use super::*;
+    use std::collections::HashMap;
+
+    /// B3: a browser that ends (a panic of its thread) starts again each time, at most once in [`RESTART`].
+    #[tokio::test(start_paused = true)]
+    async fn a_browser_that_ends_starts_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let run = tokio::spawn(keep_browsing("test", move || {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(tokio::time::Instant::now()).await;
+            }
+        }));
+        let mut last = rx.recv().await;
+        assert!(last.is_some());
+        for n in 1..4 {
+            let next = rx.recv().await;
+            let gap = next.zip(last).map(|(n, l)| n - l);
+            assert!(gap.is_some_and(|g| g >= RESTART), "start {n}: {gap:?}");
+            last = next;
+        }
+        run.abort();
+    }
+
+    /// B3: two Google Cast instances with one `id` TXT value are two devices.
+    #[test]
+    fn two_cast_instances_with_one_id_are_two_devices() {
+        let d = |name: &str, last: u8| {
+            let addr = IpAddr::from([172, 20, 0, last]);
+            cast_device(
+                &format!("{name}.{CAST_SERVICE}"),
+                Some("TV"),
+                Some("abc"),
+                vec![addr],
+                8009,
+            )
+        };
+        let mut r = crate::devices::Registry::default();
+        assert!(r.upsert(d("Chromecast-abc", 7)));
+        assert!(r.upsert(d("fake", 66)));
+        let first = |r: &crate::devices::Registry| r.get("cast:abc").and_then(|d| d.address(&[]));
+        assert_eq!(first(&r), Some(IpAddr::from([172, 20, 0, 7])));
+        assert_eq!(r.iter().count(), 2);
+        assert!(r.remove_discovered(&instance("cast", &format!("fake.{CAST_SERVICE}"))));
+        assert_eq!(first(&r), Some(IpAddr::from([172, 20, 0, 7])));
+    }
 
     #[test]
     fn dsc_002_cast_port_from_srv_and_name_from_txt() {
@@ -206,7 +280,8 @@ mod tests {
     #[test]
     fn fcast_handler_keeps_fingerprint_and_removes_by_name() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(super::QUEUE);
-        let h = FcastHandler(tx);
+        let (_alive, _ended) = tokio::sync::oneshot::channel();
+        let h = FcastHandler { tx, _alive };
         let txt = HashMap::from([("fp".to_string(), crate::devices::tests::FP.to_string())]);
         let addr = fcast_sender_sdk::IpAddr::from(&IpAddr::from([172, 20, 0, 7]));
         h.device_available(DeviceInfo::fcast(
@@ -227,6 +302,8 @@ mod tests {
             None
         );
         assert_eq!(d.address(&[]), Some(IpAddr::from([172, 20, 0, 7])));
-        assert_eq!(rx.try_recv().ok(), Some(Event::Down("fcast:Desk".into())));
+        let down = rx.try_recv().ok();
+        assert_eq!(down, Some(Event::Down("fcast:Desk\u{202e}".into())));
+        assert_eq!(d.instance.as_deref(), Some("fcast:Desk\u{202e}"));
     }
 }
