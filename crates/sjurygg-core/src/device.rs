@@ -22,12 +22,21 @@ fn removed(c: char) -> bool {
     c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-/// Removes control, format, line and paragraph separator characters and cuts the name to [`MAX_NAME_CHARS`] characters.
+/// Blank characters that are not white space in Unicode: the Braille blank and the Hangul fillers.
+const BLANK: [char; 5] = ['\u{2800}', '\u{3164}', '\u{115F}', '\u{1160}', '\u{FFA0}'];
+
+/// Removes control, format, line and paragraph separator characters.
+pub fn strip(raw: &str) -> String {
+    raw.chars().filter(|&c| !removed(c)).collect()
+}
+
+/// A device name for the user: [`strip`], then one space for each run of white space or [`BLANK`] characters, no space
+/// at the ends, and at most [`MAX_NAME_CHARS`] characters. A long run would push the text after the name out of view.
 pub fn sanitize_name(raw: &str) -> String {
-    raw.chars()
-        .filter(|&c| !removed(c))
-        .take(MAX_NAME_CHARS)
-        .collect()
+    let text = strip(raw).replace(BLANK, " ");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
+    name.trim_end().to_owned()
 }
 
 /// Largest device text, in characters, that reaches a log line or the user (trust boundary B4).
@@ -37,7 +46,7 @@ pub const MAX_DEVICE_TEXT: usize = 256;
 /// removes the characters of [`removed`], replaces each `/t/<32 hex digits>` with `/t/<token>`, and cuts the
 /// text to [`MAX_DEVICE_TEXT`] characters.
 pub fn sanitize_device_text(raw: &str) -> String {
-    let text: String = raw.chars().filter(|&c| !removed(c)).collect();
+    let text = strip(raw);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while let Some(i) = rest.find("/t/") {
@@ -204,6 +213,32 @@ mod tests {
             sanitize_name("Living\u{202e}VT moor\u{200b}\u{feff}\u{e0041}x"),
             "LivingVT moorx"
         );
+    }
+
+    /// A run of blank characters cannot push the protocol text of a menu row out of view.
+    #[test]
+    fn b3_sanitize_makes_one_space_of_blank_characters() {
+        for blank in [
+            ' ', '\u{A0}', '\u{2003}', '\u{3000}', '\u{2800}', '\u{3164}', '\u{115F}', '\u{1160}',
+            '\u{FFA0}',
+        ] {
+            let run = blank.to_string().repeat(70);
+            let raw = format!("{run}TV{run}\u{200b} {run}Desk{run}");
+            assert_eq!(sanitize_name(&raw), "TV Desk", "{blank:?}");
+            assert_eq!(sanitize_name(&run), "", "{blank:?}");
+        }
+        // The cut is after the 64th character, which is a space here.
+        let cut = format!("{} b", "a".repeat(63));
+        assert_eq!(sanitize_name(&cut), "a".repeat(63));
+        for normal in [
+            "Café Zoë",
+            "客廳 電視",
+            "거실 TV",
+            "TV 📺 👍🏽",
+            "a_b — c · d",
+        ] {
+            assert_eq!(sanitize_name(normal), normal);
+        }
     }
 
     #[test]

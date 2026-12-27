@@ -305,8 +305,11 @@ struct Ui {
     title: adw::WindowTitle,
     banner: adw::Banner,
     page: adw::PreferencesPage,
-    devices: adw::PreferencesGroup,
-    rows: RefCell<Vec<gtk::Widget>>,
+    /// The devices that the user added. Hidden when there is none.
+    added: adw::PreferencesGroup,
+    /// The discovered devices, or the row "Searching…" or "No devices".
+    found: adw::PreferencesGroup,
+    rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
     add: adw::EntryRow,
     toasts: adw::ToastOverlay,
     daemon: RefCell<Option<Daemon1Proxy<'static>>>,
@@ -322,7 +325,10 @@ impl Ui {
         header.set_decoration_layout(Some(":close"));
         let banner = down_banner();
 
-        let devices = adw::PreferencesGroup::builder()
+        let added = adw::PreferencesGroup::builder()
+            .title(tr("Added devices"))
+            .build();
+        let found = adw::PreferencesGroup::builder()
             .title(tr("Found on this network"))
             .build();
         let add = add_row();
@@ -331,7 +337,8 @@ impl Ui {
             .build();
         add_group.add(&add);
         let page = adw::PreferencesPage::new();
-        page.add(&devices);
+        page.add(&added);
+        page.add(&found);
         page.add(&add_group);
 
         let toasts = adw::ToastOverlay::new();
@@ -345,7 +352,7 @@ impl Ui {
             .application(app)
             .title(tr("Cast to Device"))
             .default_width(380)
-            .default_height(440)
+            .default_height(500)
             .content(&view)
             .build();
         // Escape closes the picker.
@@ -364,7 +371,8 @@ impl Ui {
             title,
             banner,
             page,
-            devices,
+            added,
+            found,
             rows: RefCell::new(Vec::new()),
             add,
             toasts,
@@ -449,26 +457,32 @@ impl Ui {
 
     /// `None`: the daemon is down (state C).
     fn show_rows(self: &Rc<Self>, devices: Option<&[DeviceRow]>) {
-        for w in self.rows.take() {
-            self.devices.remove(&w);
+        for (group, row) in self.rows.take() {
+            group.remove(&row);
         }
         let mut rows = self.rows.borrow_mut();
-        let Some(devices) = devices else {
-            let none = adw::ActionRow::builder().title(tr("No devices")).build();
-            self.devices.add(&none);
-            rows.push(none.upcast());
-            return;
+        let mut add = |group: &adw::PreferencesGroup, row: adw::ActionRow| {
+            group.add(&row);
+            rows.push((group.clone(), row));
         };
-        let model = model::rows(devices, tr);
-        if model.is_empty() {
+        let [added, found] = model::rows(devices.unwrap_or_default(), tr);
+        let empty = added.is_empty() && found.is_empty();
+        self.added.set_visible(!added.is_empty());
+        self.found.set_visible(empty || !found.is_empty());
+        if devices.is_none() {
+            let none = adw::ActionRow::builder().title(tr("No devices")).build();
+            add(&self.found, none);
+            return;
+        }
+        if empty {
             let searching = adw::ActionRow::builder().title(tr("Searching…")).build();
             let spinner = gtk::Spinner::builder().spinning(true).build();
             searching.add_prefix(&spinner);
             searching.add_css_class("dim-label");
-            self.devices.add(&searching);
-            rows.push(searching.upcast());
+            add(&self.found, searching);
         }
-        for r in &model {
+        let added = added.iter().map(|r| (&self.added, r));
+        for (group, r) in added.chain(found.iter().map(|r| (&self.found, r))) {
             let row = adw::ActionRow::builder()
                 .title(&r.title)
                 // The name comes from the network (trust boundary B3): plain text, never markup.
@@ -483,14 +497,13 @@ impl Ui {
             row.connect_activated(move |_| {
                 glib::spawn_future_local(ui.clone().cast(id.clone(), name.clone()));
             });
-            self.devices.add(&row);
-            rows.push(row.upcast());
+            add(group, row);
         }
         // With files and an empty Add field, Enter casts to the first device.
         if !self.focused.get()
             && !self.uris.is_empty()
             && self.add.text().is_empty()
-            && let Some(first) = rows.first().filter(|_| !model.is_empty())
+            && let Some((_, first)) = rows.first().filter(|_| !empty)
         {
             first.grab_focus();
             self.focused.set(true);
@@ -501,7 +514,8 @@ impl Ui {
         let Some(daemon) = self.daemon.borrow().clone() else {
             return;
         };
-        self.devices.set_sensitive(false);
+        self.added.set_sensitive(false);
+        self.found.set_sensitive(false);
         self.title
             .set_subtitle(&tr("Connecting to {name}…").replace("{name}", &name));
         let (uris, mode, d) = (self.uris.clone(), self.cast_mode, daemon.clone());
@@ -542,7 +556,8 @@ impl Ui {
             None => {}
         }
         self.title.set_subtitle(&files_text(&self.uris));
-        self.devices.set_sensitive(true);
+        self.added.set_sensitive(true);
+        self.found.set_sensitive(true);
     }
 }
 

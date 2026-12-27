@@ -11,55 +11,55 @@ msgid "playing"
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:482
+#: crates/sjurygg-dbus/src/lib.rs:486
 msgid "sjurygg cannot convert {title} for this TV. ffmpeg is not installed."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:490
+#: crates/sjurygg-dbus/src/lib.rs:494
 msgid "sjurygg cannot examine or convert {title}, because the sandbox of ffmpeg does not work ({reason}). sjurygg does not run ffmpeg without its sandbox. Install the bubblewrap package. On Ubuntu 24.04 and later, AppArmor can block bwrap. For the steps that permit it, see https://github.com/wireless-cable/sjurygg-cast#when-the-sandbox-of-ffmpeg-does-not-work"
 msgstr ""
 
-#: crates/sjurygg-dbus/src/lib.rs:499 crates/sjurygg-dbus/src/lib.rs:512
+#: crates/sjurygg-dbus/src/lib.rs:503 crates/sjurygg-dbus/src/lib.rs:516
 msgid "sjurygg continues with the next item."
 msgstr ""
 
-#: crates/sjurygg-dbus/src/lib.rs:501 crates/sjurygg-dbus/src/lib.rs:514
+#: crates/sjurygg-dbus/src/lib.rs:505 crates/sjurygg-dbus/src/lib.rs:518
 msgid "The queue is at its end."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:504
+#: crates/sjurygg-dbus/src/lib.rs:508
 msgid "The TV refused {title} ({reason}). Probably the TV cannot play this format."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:517
+#: crates/sjurygg-dbus/src/lib.rs:521
 msgid "{device} stopped {title} ({reason})."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:524
+#: crates/sjurygg-dbus/src/lib.rs:528
 msgid "Connection to {device} lost after 3 tries ({reason}). Make sure that the TV is on, then cast again."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:533
+#: crates/sjurygg-dbus/src/lib.rs:537
 msgid "{device} cannot reach this PC. The TV did not fetch the file within 10 s. Probably a firewall blocks port {port}/tcp."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:543
+#: crates/sjurygg-dbus/src/lib.rs:547
 msgid "{device} has a new key, and sjurygg does not trust it. Probably the TV app was installed again. To trust the new key, run {command}. Then add the device again from its link or QR code, and cast again. If you did not install the TV app again, another device on the network may pretend to be the TV: then do not remove the device."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:555
+#: crates/sjurygg-dbus/src/lib.rs:559
 msgid "sjurygg cannot connect to {device} ({reason}). Make sure that the TV is on, then cast again."
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-dbus/src/lib.rs:564
+#: crates/sjurygg-dbus/src/lib.rs:568
 msgid "Error {code} ({reason}). Cast again. If the error stays, restart sjurygg."
 msgstr ""
 
@@ -74,41 +74,45 @@ msgid_plural "{n} files"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/sjurygg-gtk/src/main.rs:319 crates/sjurygg-gtk/src/main.rs:346
-#: crates/sjuryggd/src/servicemenu.rs:92
+#: crates/sjurygg-gtk/src/main.rs:322 crates/sjurygg-gtk/src/main.rs:353
+#: crates/sjuryggd/src/servicemenu.rs:100
 msgid "Cast to Device"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:326
+#: crates/sjurygg-gtk/src/main.rs:329
+msgid "Added devices"
+msgstr ""
+
+#: crates/sjurygg-gtk/src/main.rs:332
 msgid "Found on this network"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:330
+#: crates/sjurygg-gtk/src/main.rs:336
 msgid "IP address, host name or fcast:// link"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:457
+#: crates/sjurygg-gtk/src/main.rs:473
 msgid "No devices"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:464
+#: crates/sjurygg-gtk/src/main.rs:478
 msgid "Searching…"
 msgstr ""
 
 #. Keep each {name} field as it is: the program puts a value in its place.
-#: crates/sjurygg-gtk/src/main.rs:506
+#: crates/sjurygg-gtk/src/main.rs:520
 msgid "Connecting to {name}…"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:560 crates/sjurygg-qt/qml/PrefsWindow.qml:210
+#: crates/sjurygg-gtk/src/main.rs:575 crates/sjurygg-qt/qml/PrefsWindow.qml:210
 msgid "Try Again"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:577 crates/sjurygg-qt/qml/PrefsWindow.qml:418
+#: crates/sjurygg-gtk/src/main.rs:592 crates/sjurygg-qt/qml/PrefsWindow.qml:418
 msgid "Add device by address or QR…"
 msgstr ""
 
-#: crates/sjurygg-gtk/src/main.rs:645 crates/sjurygg-qt/src/prefs.rs:404
+#: crates/sjurygg-gtk/src/main.rs:660 crates/sjurygg-qt/src/prefs.rs:404
 msgid "Device added"
 msgstr ""
 

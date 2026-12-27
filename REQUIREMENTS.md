@@ -133,11 +133,11 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Requirement:** The daemon and the CLI are written in Rust. FCast uses `fcast-sender-sdk`. FCast discovery uses
 > `fcast-sender-sdk`. The daemon browses `_googlecast._tcp` with `mdns-sd` directly, in the same crate and version
 > that the SDK uses. The SDK browses `_googlecast._tcp` only with its `chromecast` feature, which stays off. The
-> Google Cast client is sjurygg's own async CASTV2 client on the `google-cast-protocol` types and `tokio-rustls`.
+> Google Cast client is sjurygg's own async CASTV2 client with its own `CastMessage` type, `prost` and `tokio-rustls`.
 > The daemon makes one `CastContext` for all FCast devices.
 > **Acceptance:** `Cargo.toml` lists these crates. No Go code is in the build. No runtime is in the build other than
 > the one in `fcast-sender-sdk`, which `CastContext` makes.
-> **Tests:** `fcast_connects_share_one_context`, (planned) CI-ARC-004
+> **Tests:** `fcast_connects_share_one_context`, `arc_004_wire_format_of_cast_message`, (planned) CI-ARC-004
 > **Rationale:** The Google Cast part of `fcast-sender-sdk` has no subtitles and keeps a stale session. It restarts
 > the app in a loop, drops `LOAD_FAILED`, sends no PING and sets the volume on load. A Go client inside Rust needs a second runtime and a
 > cgo toolchain, and Go has no FCast library. `rust_cast` has blocking I/O and no tracks.
@@ -207,7 +207,8 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Requirement:** The user can add a device by IP address or host name, with an optional port and protocol. The
 > daemon saves it in the settings and probes it like a discovered device.
 > **Acceptance:** A device on another subnet, added by address, shows in the menu and accepts a cast.
-> **Tests:** `dsc_010_parse_manual_addresses`, `dsc_010_a_number_is_not_a_host_name`, `it_dsc_010_add_list_remove_device`
+> **Tests:** `dsc_010_parse_manual_addresses`, `dsc_010_a_number_is_not_a_host_name`,
+> `ut_dsc_010_blank_characters_keep_the_added_devices`, `it_dsc_010_add_list_remove_device`
 
 > **REQ-DSC-011 (MUST)** — FCast pairing link and QR code.
 > **Requirement:** The user can add an FCast receiver from an `fcast://r/…` link or from a QR code image. sjurygg
@@ -219,7 +220,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > home network. An address that the user types can be any address.
 > **Acceptance:** A link from the FCast desktop receiver adds the device. A receiver with a different certificate is
 > refused with a message.
-> **Tests:** `ut_dsc_011_pairing_link_pins_fingerprint`, `ut_dsc_011_pairing_link_needs_a_lan_address`, `ut_dsc_011_pairing_link_refuses_this_computer`, `ut_dsc_011_twin_check_compares_addresses`, `ut_dsc_011_mdns_fingerprint_follows_the_announce`, `dsc_011_mdns_fingerprint_is_not_stored`, `dsc_011_old_learned_pin_is_not_used`, `dsc_011_new_mdns_fp_connects_with_the_new_fp`, `dsc_011_fingerprint_format`, `it_dsc_011_pinned_fingerprint_needs_remove_first`, `it_dsc_011_discovered_device_is_not_removable`, `ut_dsc_011_new_key_is_marked`, `dsc_011_new_fingerprint_warns_once_per_value`, `it_dsc_011_connected_session_clears_the_key_mark`, `it_dsc_011_new_key_fails_with_key_changed`, `it_ui_030_failed_session_shows_the_reason`
+> **Tests:** `ut_dsc_011_pairing_link_pins_fingerprint`, `ut_dsc_011_pairing_link_needs_a_lan_address`, `ut_dsc_011_pairing_link_refuses_this_computer`, `ut_dsc_011_twin_check_compares_addresses`, `ut_dsc_011_mdns_fingerprint_follows_the_announce`, `dsc_011_mdns_fingerprint_is_not_stored`, `dsc_011_old_learned_pin_is_not_used`, `dsc_011_new_mdns_fp_connects_with_the_new_fp`, `dsc_011_fingerprint_format`, `it_dsc_011_pinned_fingerprint_needs_remove_first`, `it_dsc_011_discovered_device_is_not_removable`, `ut_dsc_011_new_key_is_marked`, `dsc_011_new_fingerprint_warns_once_per_interval`, `it_dsc_011_connected_session_clears_the_key_mark`, `it_dsc_011_new_key_fails_with_key_changed`, `it_ui_030_failed_session_shows_the_reason`
 
 > **REQ-DSC-012 (MUST NOT)** — No protocol downgrade after pairing.
 > **Requirement:** A connection can have a fingerprint from a link or QR pin, or from the `fp` in mDNS. For such a
@@ -245,10 +246,12 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **REQ-FMI-003 (MUST)** — Device submenu.
 > **Requirement:** The entry opens a submenu with one row per device: name and protocol, and "playing" when the
 > device plays a sjurygg queue. The row of a device that the user added also shows its address. These rows come first.
-> Each group is sorted by name. Below the devices are "Add device by address or QR…" and, during a search,
+> When the list has both kinds of devices, a separator is between the added devices and the devices that sjurygg found.
+> A file manager that cannot show a separator line shows the row "Found on this network" there. The user cannot select
+> this row. Each group is sorted by name. Below the devices are "Add device by address or QR…" and, during a search,
 > "Searching…".
 > **Acceptance:** Matches mockup 1 (`Main.dc.html`).
-> **Tests:** `test_fmi_003_device_rows`, `test_fmi_003_added_device_is_first_and_shows_its_address`, `fmi_003_label_detail_shows_the_address_of_an_added_device`, `fmi_003_added_device_is_first_and_shows_its_address`, `test_fmi_003_no_device_says_searching`, `test_fmi_003_daemon_down_says_searching`, `test_fmi_003_slow_daemon_waits_at_most_1_s`, `fmi_020_labels_and_empty_list`, `fmi_020_sorted_and_capped`, (planned) MV-FMI-003
+> **Tests:** `test_fmi_003_device_rows`, `test_fmi_003_added_device_is_first_and_shows_its_address`, `fmi_003_label_detail_shows_the_address_of_an_added_device`, `fmi_003_added_device_is_first_and_shows_its_address`, `test_fmi_003_row_between_added_and_found_devices`, `fmi_003_separator_between_added_and_found_devices`, `test_fmi_003_no_device_says_searching`, `test_fmi_003_daemon_down_says_searching`, `test_fmi_003_slow_daemon_waits_at_most_1_s`, `fmi_020_labels_and_empty_list`, `fmi_020_sorted_and_capped`, (planned) MV-FMI-003
 
 > **REQ-FMI-004 (MUST)** — Folder order.
 > **Requirement:** A folder adds all media files in it, sorted by name in natural order (`ep2` before `ep10`). It does
@@ -442,7 +445,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > **Requirement:** Transcoded output is HLS with segments in a private temporary folder. The user can seek in it.
 > sjurygg deletes the folder when the item ends.
 > **Acceptance:** A seek to 01:00:00 in a transcoded file plays from that point within 10 s.
-> **Tests:** `ut_med_011_hls_folder_serves_only_playlist_and_segments`, `it_med_011_copied_audio_starts_with_the_video`, `ut_med_011_copied_audio_drops_what_is_before_the_start`, `it_med_011_seek_to_one_hour_in_a_transcode`, `it_med_011_seek_past_the_end_keeps_the_item`, `it_med_011_long_pause_restarts_the_transcode`, `b5_frame_gaps_keep_the_folder_small`, `ut_med_011_remove_stale_folders`, `b5_segment_link_tells_nothing_about_its_target`, `b5_playlist_link_does_not_start_the_item`, `b5_locked_folders_are_removed`, `b5_transcode_folder_has_a_size_limit`
+> **Tests:** `ut_med_011_hls_folder_serves_only_playlist_and_segments`, `it_med_011_copied_audio_starts_with_the_video`, `ut_med_011_copied_audio_drops_what_is_before_the_start`, `it_med_011_seek_to_one_hour_in_a_transcode`, `it_med_011_seek_past_the_end_keeps_the_item`, `it_med_011_long_pause_in_a_live_transcode_loads_again`, `it_med_011_long_pause_resumes_on_the_device`, `b5_frame_gaps_keep_the_folder_small`, `ut_med_011_remove_stale_folders`, `b5_segment_link_tells_nothing_about_its_target`, `b5_playlist_link_does_not_start_the_item`, `b5_locked_folders_are_removed`, `b5_transcode_folder_has_a_size_limit`
 
 > **REQ-MED-012 (MUST)** — GPU encoding.
 > **Requirement:** sjurygg uses VAAPI or NVENC when it is available and works, and falls back to the CPU encoder.
@@ -529,7 +532,7 @@ sjuryggd casts web videos for sjurygg2go (section [Web casts](#9-web-casts)).
 > firewalld's D-Bus API, which asks for the password through polkit. The Flatpak build has no "Open port…" and
 > shows the commands of REQ-NET-011 instead.
 > **Acceptance:** After "Open port…" and the password, `firewall-cmd --list-ports` shows `47800/tcp`.
-> **Tests:** `it_net_010_firewalld_offer_and_open`, `it_net_010_fetch_blocked_gets_the_zone`, `it_net_010_session_opens_its_zone`, `ut_net_010_dialog_and_result`, (planned) MV-NET-010
+> **Tests:** `it_net_010_firewalld_offer_and_open`, `it_net_010_fetch_blocked_gets_the_zone`, `it_net_010_session_opens_its_zone`, `ut_net_010_dialog_and_result`
 
 > **REQ-NET-011 (MUST)** — Detect a blocked fetch.
 > **Requirement:** When the device does not fetch the URL within 10 s after the load, sjurygg shows the firewall message
@@ -720,7 +723,7 @@ the controls of section [Cast sessions and the queue](#6-cast-sessions-and-the-q
 
 > **REQ-UI-040 (MUST)** — Device picker.
 > **Requirement:** For entries without a submenu (Thunar, Open With, CLI without `--device`), a small dialog lists the
-> devices and "Add device by address or QR…".
+> devices and "Add device by address or QR…". The added devices and the devices that sjurygg found are in two groups.
 > **Acceptance:** As stated.
 > **Tests:** `ui_040_rows_are_sorted_and_labelled`, `ui_040_added_device_is_first_and_shows_its_address`, `ui_040_no_devices_no_rows`, `ui_040_command_line`, `ui_040_explain`, `ui_040_files_text`, `ui_040_cast_target_rule`, (planned) MV-UI-040
 

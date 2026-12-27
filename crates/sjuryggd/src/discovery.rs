@@ -125,7 +125,7 @@ async fn browse_cast(tx: Sender<Event>, browser: Result<CastBrowser, String>) {
 }
 
 /// A Google Cast device from its mDNS data. The ID is the `id` TXT value, else the mDNS full name. The name is the
-/// `fn` TXT value, else the instance name. An `fn` value that is empty after sanitising counts as missing.
+/// `fn` TXT value, else the instance name, else the protocol. An `fn` value that is empty after sanitising counts as missing.
 fn cast_device(
     fullname: &str,
     friendly: Option<&str>,
@@ -141,7 +141,7 @@ fn cast_device(
         name: friendly
             .map(sanitize_name)
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| sanitize_name(label)),
+            .unwrap_or_else(|| name_or(label, "Google Cast")),
         protocol: Some(Protocol::Cast),
         addresses,
         host: None,
@@ -152,11 +152,21 @@ fn cast_device(
     }
 }
 
+/// The cleaned name, or `protocol` when nothing visible is left: each row in a list needs a name.
+fn name_or(raw: &str, protocol: &str) -> String {
+    let name = sanitize_name(raw);
+    if name.is_empty() {
+        protocol.into()
+    } else {
+        name
+    }
+}
+
 /// An FCast device from the SDK. Keeps the `fp` TXT value (ARCHITECTURE.md §3.5).
 fn fcast_device(info: DeviceInfo) -> Device {
     Device {
         id: make_id("fcast", &info.name),
-        name: sanitize_name(&info.name),
+        name: name_or(&info.name, "FCast"),
         protocol: Some(Protocol::Fcast),
         addresses: info.addresses.iter().map(Into::into).collect(),
         host: None,
@@ -305,5 +315,16 @@ mod tests {
         let down = rx.try_recv().ok();
         assert_eq!(down, Some(Event::Down("fcast:Desk\u{202e}".into())));
         assert_eq!(d.instance.as_deref(), Some("fcast:Desk\u{202e}"));
+    }
+
+    #[test]
+    fn b3_blank_name_shows_the_protocol() {
+        for blank in ["", " \u{3000}", "\u{2800}\u{202e}"] {
+            let f = fcast_device(DeviceInfo::fcast(blank.into(), vec![], 1, HashMap::new()));
+            assert_eq!(f.name, "FCast");
+            let full = format!("{blank}._googlecast._tcp.local.");
+            let c = cast_device(&full, Some(blank), Some("id1"), vec![], 8009);
+            assert_eq!(c.name, "Google Cast");
+        }
     }
 }

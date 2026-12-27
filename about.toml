@@ -11,9 +11,9 @@ private = { ignore = true }
 
 # Crates without a licence file in the package, or with one that the scanner does not identify. The text comes from
 # the upstream repository at the commit of the package (.cargo_vcs_info.json), or from the package file.
-# fcast-protocol, fcast-sender-sdk and google-cast-protocol are on gitlab.futo.org, which cargo-about cannot fetch
-# from: about.hbs has their LICENSE text. The repository URL of asn1-rs-impl ends in .git, and the fetch fails: its
-# licence is the one of asn1-rs, which has the same repository.
+# fcast-protocol and fcast-sender-sdk are on gitlab.futo.org, which cargo-about cannot fetch from: about.hbs has their
+# LICENSE text. The repository URL of asn1-rs-impl ends in .git, and the fetch fails: its licence is the one of
+# asn1-rs, which has the same repository.
 
 # The cxx-qt crates and clang-format (KDAB): LICENSES/MIT.txt has no copyright line. about.hbs has it.
 [cxx-qt.clarify]

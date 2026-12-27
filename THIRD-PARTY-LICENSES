@@ -9,7 +9,7 @@ cargo-about generates this file from about.toml and about.hbs. Do not edit it.
 Notices that are not in the crate packages
 -------------------------------------------
 
-fcast-protocol, fcast-sender-sdk and google-cast-protocol: the packages have no licence file. The LICENSE file of
+fcast-protocol and fcast-sender-sdk: the packages have no licence file. The LICENSE file of
 their repository, https://gitlab.futo.org/videostreaming/fcast:
 
 MIT License
@@ -34,7 +34,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-google-cast-protocol: src/googlecast.proto is the CastMessage of cast_channel.proto of Chromium and Open Screen
+crates/castv2/src/frame.rs: the CastMessage type follows cast_channel.proto of Chromium and Open Screen
 (https://chromium.googlesource.com/openscreen/+/refs/heads/main/cast/common/channel/proto/cast_channel.proto).
 That file has "Copyright 2019 The Chromium Authors. Use of this source code is governed by a BSD-style license that
 can be found in the LICENSE file." The LICENSE file of Open Screen (BSD-3-Clause):
@@ -1632,7 +1632,7 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  uuid 1.29.3 https://github.com/uuid-rs/uuid
+  uuid 1.30.0 https://github.com/uuid-rs/uuid
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -2105,8 +2105,6 @@ THE SOFTWARE.
 MIT License (MIT)
 Used by:
   lock_api 0.4.14 https://github.com/Amanieu/parking_lot
-  parking_lot 0.12.5 https://github.com/Amanieu/parking_lot
-  parking_lot_core 0.9.12 https://github.com/Amanieu/parking_lot
   thread_local 1.1.10 https://github.com/Amanieu/thread_local-rs
 
 Copyright (c) 2016 The Rust Project Developers
@@ -3208,7 +3206,7 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  zocket 0.2.1 https://github.com/z-galaxy/zocket
+  zocket 0.2.2 https://github.com/z-galaxy/zocket
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
@@ -3375,7 +3373,7 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  libc 0.2.191 https://github.com/rust-lang/libc
+  libc 0.2.192 https://github.com/rust-lang/libc
 
 Copyright (c) The Rust Project Developers
 
@@ -3727,7 +3725,6 @@ Used by:
   asn1-rs-impl 0.2.0 https://github.com/rusticata/asn1-rs.git
   fcast-protocol 0.2.0 https://gitlab.futo.org/videostreaming/fcast
   fcast-sender-sdk 0.3.0 https://gitlab.futo.org/videostreaming/fcast
-  google-cast-protocol 0.1.0 https://gitlab.futo.org/videostreaming/fcast
 
 MIT License
 
@@ -3774,7 +3771,7 @@ MIT License (MIT)
 Used by:
   tokio-stream 0.1.19 https://github.com/tokio-rs/tokio
   tokio-util 0.7.20 https://github.com/tokio-rs/tokio
-  tokio 1.54.2 https://github.com/tokio-rs/tokio
+  tokio 1.55.0 https://github.com/tokio-rs/tokio
 
 MIT License
 
@@ -3858,7 +3855,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 Used by:
   anyhow 1.0.105 https://github.com/dtolnay/anyhow
-  async-trait 0.1.92 https://github.com/dtolnay/async-trait
+  async-trait 0.1.95 https://github.com/dtolnay/async-trait
   atomic-waker 1.1.2 https://github.com/smol-rs/atomic-waker
   cxx-gen 0.7.206 https://github.com/dtolnay/cxx
   cxx 1.0.206 https://github.com/dtolnay/cxx
@@ -3873,13 +3870,13 @@ Used by:
   linux-raw-sys 0.12.1 https://github.com/sunfishcode/linux-raw-sys
   minimal-lexical 0.2.1 https://github.com/Alexhuszagh/minimal-lexical
   once_cell 1.21.4 https://github.com/matklad/once_cell
-  ordered-stream 0.2.0 https://github.com/danieldg/ordered-stream
+  ordered-stream 0.2.1 https://github.com/z-galaxy/ordered-stream
   paste 1.0.15 https://github.com/dtolnay/paste
   pin-project-lite 0.2.19 https://github.com/taiki-e/pin-project-lite
   proc-macro-crate 3.5.0 https://github.com/bkchr/proc-macro-crate
-  proc-macro2 1.0.107 https://github.com/dtolnay/proc-macro2
+  proc-macro2 1.0.112 https://github.com/dtolnay/proc-macro2
   quote 1.0.47 https://github.com/dtolnay/quote
-  rustix 1.1.6 https://github.com/bytecodealliance/rustix
+  rustix 1.1.7 https://github.com/bytecodealliance/rustix
   serde 1.0.230 https://github.com/serde-rs/serde
   serde_core 1.0.230 https://github.com/serde-rs/serde
   serde_derive 1.0.230 https://github.com/serde-rs/serde
@@ -3889,9 +3886,9 @@ Used by:
   syn 2.0.119 https://github.com/dtolnay/syn
   syn 3.0.10 https://github.com/dtolnay/syn
   thiserror-impl 1.0.69 https://github.com/dtolnay/thiserror
-  thiserror-impl 2.0.21 https://github.com/dtolnay/thiserror
+  thiserror-impl 2.0.24 https://github.com/dtolnay/thiserror
   thiserror 1.0.69 https://github.com/dtolnay/thiserror
-  thiserror 2.0.21 https://github.com/dtolnay/thiserror
+  thiserror 2.0.24 https://github.com/dtolnay/thiserror
   unicode-ident 1.0.27 https://github.com/dtolnay/unicode-ident
   zmij 1.0.23 https://github.com/dtolnay/zmij
 

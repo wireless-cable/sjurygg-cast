@@ -166,6 +166,10 @@ class SjuryggMenu(GObject.GObject, FM.MenuProvider):
         top.set_submenu(sub)
         rows = self.devices()
         for n, row in enumerate(rows):
+            if n and is_manual(rows[n - 1][0]) and not is_manual(row[0]):
+                # The menu API has no separator: a row that the user cannot select divides the two groups, as
+                # `menu_groups` in sjurygg-dbus.
+                sub.append_item(FM.MenuItem(name="Sjurygg::Found", label=_("Found on this network"), sensitive=False))
             item = FM.MenuItem(name="Sjurygg::Device%d" % n, label=device_label(*row))
             item.connect("activate", self.on_cast, uris, row[0])
             sub.append_item(item)

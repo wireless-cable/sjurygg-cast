@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
-use sjurygg_core::device::{LocalNet, in_net, is_link_local, preferred_address, sanitize_name};
+use sjurygg_core::device::{
+    LocalNet, MAX_NAME_CHARS, in_net, is_link_local, preferred_address, sanitize_name, strip,
+};
 use sjurygg_core::settings::{ManualDevice, Protocol};
 use sjurygg_dbus::{DeviceRow, protocol_name};
 
@@ -282,18 +284,27 @@ pub fn same_endpoint(a: &ManualDevice, b: &ManualDevice) -> bool {
     same && ports(a).iter().any(|p| ports(b).contains(p))
 }
 
+/// The ID of an added device: its address as the settings file has it. Spaces stay: the file keeps limits by ID, and two
+/// entries must not get one ID.
 pub fn manual_id(m: &ManualDevice) -> String {
-    match m.port {
-        Some(p) => make_id("manual", &format!("{}:{p}", m.address)),
-        None => make_id("manual", &m.address),
-    }
+    let address = match m.port {
+        Some(p) => format!("{}:{p}", m.address),
+        None => m.address.clone(),
+    };
+    let id: String = strip(&address).chars().take(MAX_NAME_CHARS).collect();
+    format!("manual:{id}")
 }
 
 fn from_manual(m: &ManualDevice) -> Device {
     let ip = manual_ip(m);
     Device {
         id: manual_id(m),
-        name: sanitize_name(m.name.as_deref().unwrap_or(&m.address)),
+        name: m
+            .name
+            .as_deref()
+            .map(sanitize_name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| sanitize_name(&m.address)),
         protocol: m.protocol,
         addresses: ip.into_iter().collect(),
         host: ip.is_none().then(|| m.address.clone()),
@@ -904,6 +915,46 @@ pub(crate) mod tests {
     #[test]
     fn b3_id_strips_control_characters() {
         assert_eq!(make_id("fcast", "TV\n\u{1b}x"), "fcast:TVx");
+    }
+
+    /// The settings file keeps limits by ID, so the ID of an added device has the address as the file has it: two
+    /// addresses that differ only in a space stay two devices. A name that is blank gives the address.
+    #[test]
+    fn ut_dsc_010_blank_characters_keep_the_added_devices() {
+        let m = |address: &str, name: Option<&str>| ManualDevice {
+            address: address.into(),
+            port: None,
+            protocol: None,
+            fcast_fingerprint: None,
+            name: name.map(Into::into),
+        };
+        let mut r = Registry::default();
+        r.set_manual(&[
+            m("tv.lan", Some(" \u{2800}\u{3164}")),
+            m("tv.lan ", Some("Desk  \u{2800} TV")),
+        ]);
+        let got: Vec<_> = r.iter().map(|d| (d.id.as_str(), d.name.as_str())).collect();
+        assert_eq!(
+            got,
+            [("manual:tv.lan", "tv.lan"), ("manual:tv.lan ", "Desk TV")]
+        );
+    }
+
+    /// B3: two discovered names that differ only in blank characters are two devices, also when nothing is left.
+    #[test]
+    fn b3_blank_names_are_two_devices() {
+        for (a, b) in [("TV Desk", "TV \u{2800} Desk"), (" ", "\u{3164}")] {
+            let mut r = Registry::default();
+            for raw in [a, b] {
+                let mut d = discovered(&make_id("fcast", raw), &[], None);
+                d.instance = Some(instance("fcast", raw));
+                assert!(r.upsert(d));
+            }
+            let usual = make_id("fcast", a);
+            let own = own_id(&usual, &instance("fcast", b), 0);
+            let ids: Vec<_> = r.iter().map(|d| d.id.clone()).collect();
+            assert_eq!(ids, [usual, own]);
+        }
     }
 
     /// REQ-DSC-011: two spellings of one IP address are one endpoint, so a second entry cannot go round a pin. The

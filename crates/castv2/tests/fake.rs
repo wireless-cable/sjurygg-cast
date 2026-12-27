@@ -390,13 +390,16 @@ async fn cast_group_port() -> R {
 }
 
 /// REQ-CST-005: a device that stops reading. The client's writes time out and the client sends `Lost`.
+/// The time to fill the send buffer depends on the load of the computer. Thus the test has no limit for it:
+/// `lost_after` is longer than the wait, so that only the write timeout can give `Lost`.
 #[tokio::test]
 async fn device_that_does_not_read_is_lost() -> R {
+    let wait = Duration::from_secs(60);
     let cfg = Config {
         request_timeout: Duration::from_millis(500),
+        lost_after: 2 * wait,
         ..fast()
     };
-    let limit = cfg.lost_after + cfg.request_timeout;
     let (_f, mut peer, _c, mut ev) = session(cfg).await?;
     // The fake never reads again. Each PING makes the client write a PONG, so its send buffer fills.
     let flood = tokio::spawn(async move {
@@ -411,11 +414,9 @@ async fn device_that_does_not_read_is_lost() -> R {
             }
         }
     });
-    let start = tokio::time::Instant::now();
-    let got = timeout(limit + Duration::from_secs(5), ev.recv()).await;
+    let got = timeout(wait, ev.recv()).await;
     flood.abort();
     assert!(matches!(got, Ok(Some(Event::Lost))), "{got:?}");
-    assert!(start.elapsed() < limit, "Lost after {:?}", start.elapsed());
     Ok(())
 }
 

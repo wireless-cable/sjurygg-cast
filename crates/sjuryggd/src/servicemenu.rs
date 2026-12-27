@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use sjurygg_dbus::{Daemon1Proxy, DeviceRow, zbus};
+use sjurygg_dbus::{Daemon1Proxy, DeviceRow, menu_groups, zbus};
 
 pub const FILE: &str = "sjurygg.desktop";
 
@@ -72,8 +72,12 @@ fn label(d: &DeviceRow) -> String {
     }
 }
 
-/// The service menu for `devices` (mockup 2), or `None` with no device. The rows have the order of
-/// [`DeviceRow::menu_key`] and are cut to [`MAX_DEVICES`]. Action keys are numbers, never device text.
+/// The service menu for `devices` (mockup 2), or `None` with no device. The rows are the groups of [`menu_groups`], cut
+/// to [`MAX_DEVICES`]. The action key `_SEPARATOR_` between the groups is a separator line in KIO and has no action group.
+///
+/// Action keys are a fixed word and a number, never device text. KIO sorts the actions by key, as text: KIO 6.2 and later
+/// between two separators, KIO 5 all of them, also `_SEPARATOR_`. So the numbers have two digits, and in the order of the
+/// characters `_` is between `A` and `f`.
 ///
 /// The first line `#!/bin/false` makes the file useless as a script, also with mode 0700; KConfig skips it as a
 /// comment. `X-KDE-Protocols=file`: the CLI casts local files only.
@@ -81,17 +85,22 @@ pub fn render(devices: &[DeviceRow]) -> Option<String> {
     if devices.is_empty() {
         return None;
     }
-    let mut devices: Vec<&DeviceRow> = devices.iter().collect();
-    devices.sort_by_cached_key(|d| d.menu_key());
-    devices.truncate(MAX_DEVICES);
-    let keys: Vec<String> = (0..devices.len()).map(|n| format!("device{n}")).collect();
+    let [mut added, mut found] = menu_groups(devices);
+    added.truncate(MAX_DEVICES);
+    found.truncate(MAX_DEVICES - added.len());
+    let mut keys: Vec<String> = (0..added.len()).map(|n| format!("Added{n:02}")).collect();
+    if !added.is_empty() && !found.is_empty() {
+        keys.push("_SEPARATOR_".into());
+    }
+    keys.extend((0..found.len()).map(|n| format!("found{n:02}")));
     let mut out = format!(
         "#!/bin/false\n[Desktop Entry]\nType=Service\nMimeType=video/*;audio/*;image/*;inode/directory;\n\
          X-KDE-Protocols=file\nActions={};\nX-KDE-Submenu={}\nX-KDE-Priority=TopLevel\n",
         keys.join(";"),
         value(&tr("Cast to Device"))
     );
-    for (key, d) in keys.iter().zip(devices) {
+    let actions = keys.iter().filter(|k| *k != "_SEPARATOR_");
+    for (key, d) in actions.zip(added.into_iter().chain(found)) {
         // `%F`: the CLI takes paths, not URIs. A device that plays answers AskUser: the CLI then starts the dialog of
         // mockup 3 (REQ-CST-021).
         let exec = format!("sjurygg cast --device {} %F", exec_arg(&d.id));
@@ -281,7 +290,7 @@ mod tests {
             }
         }
         let want: Vec<String> = std::iter::once("Desktop Entry]".to_owned())
-            .chain((0..rows.len()).map(|n| format!("Desktop Action device{n}]")))
+            .chain((0..rows.len()).map(|n| format!("Desktop Action found{n:02}]")))
             .collect();
         assert_eq!(groups, want);
         assert_eq!(execs.len(), rows.len());
@@ -322,7 +331,7 @@ mod tests {
         ])
         .unwrap_or_default();
         assert!(
-            text.contains("Actions=device0;device1;device2;\n"),
+            text.contains("Actions=Added00;_SEPARATOR_;found00;found01;\n"),
             "{text}"
         );
         assert!(
@@ -387,6 +396,44 @@ mod tests {
                 "Exec=sjurygg cast --device \"fcast:Living Room TV\" %F",
             ]
         );
+    }
+
+    /// REQ-FMI-003: a separator only between the two groups. It has no action group and does not count as a device. KIO 5
+    /// sorts all keys as text, KIO 6 the keys of each group: the file has this order already.
+    #[test]
+    fn fmi_003_separator_between_added_and_found_devices() {
+        let rows = |added: usize, found: usize| -> Vec<DeviceRow> {
+            let row = |id: &str, n: usize| row(&format!("{id}:{n}"), "TV", "cast", false);
+            (0..found)
+                .map(|n| row("cast", n))
+                .chain((0..added).map(|n| row("manual", n)))
+                .collect()
+        };
+        for (added, found, separator) in [
+            (1, 2, Some(1)),
+            (12, 12, Some(12)),
+            (3, 40, Some(3)),
+            (2, 0, None),
+            (0, 2, None),
+            (32, 1, None),
+        ] {
+            let text = render(&rows(added, found)).unwrap_or_default();
+            let line = text.lines().find_map(|l| l.strip_prefix("Actions="));
+            let keys: Vec<&str> = line.unwrap_or("").split_terminator(';').collect();
+            assert_eq!(
+                keys.iter().position(|k| *k == "_SEPARATOR_"),
+                separator,
+                "{keys:?}"
+            );
+            assert!(keys.is_sorted(), "{keys:?}");
+            let actions: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("[Desktop Action ")?.strip_suffix(']'))
+                .collect();
+            let named: Vec<&str> = keys.into_iter().filter(|k| *k != "_SEPARATOR_").collect();
+            assert_eq!(actions, named);
+            assert_eq!(actions.len(), (added + found).min(MAX_DEVICES));
+        }
     }
 
     /// B3: announced devices whose names sort first do not push a device that the user added out of the menu.

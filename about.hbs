@@ -9,7 +9,7 @@ cargo-about generates this file from about.toml and about.hbs. Do not edit it.
 Notices that are not in the crate packages
 -------------------------------------------
 
-fcast-protocol, fcast-sender-sdk and google-cast-protocol: the packages have no licence file. The LICENSE file of
+fcast-protocol and fcast-sender-sdk: the packages have no licence file. The LICENSE file of
 their repository, https://gitlab.futo.org/videostreaming/fcast:
 
 MIT License
@@ -34,7 +34,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-google-cast-protocol: src/googlecast.proto is the CastMessage of cast_channel.proto of Chromium and Open Screen
+crates/castv2/src/frame.rs: the CastMessage type follows cast_channel.proto of Chromium and Open Screen
 (https://chromium.googlesource.com/openscreen/+/refs/heads/main/cast/common/channel/proto/cast_channel.proto).
 That file has "Copyright 2019 The Chromium Authors. Use of this source code is governed by a BSD-style license that
 can be found in the LICENSE file." The LICENSE file of Open Screen (BSD-3-Clause):

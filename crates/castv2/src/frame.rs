@@ -8,8 +8,27 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// Largest frame body that the client reads or writes (ARCHITECTURE.md 3.4).
 pub const MAX_FRAME: usize = 64 * 1024;
 
-/// `CastMessage` of `cast_channel.proto`, from `google-cast-protocol` (REQ-ARC-004).
-pub use google_cast_protocol::protos::CastMessage;
+/// `CastMessage` of `cast_channel.proto` (proto2) of Chromium (REQ-ARC-004). The two enums are `int32` fields: the wire
+/// format is the same, and an unknown value is not an error.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CastMessage {
+    /// 0: CASTV2_1_0.
+    #[prost(int32, required, tag = "1")]
+    pub protocol_version: i32,
+    #[prost(string, required, tag = "2")]
+    pub source_id: String,
+    #[prost(string, required, tag = "3")]
+    pub destination_id: String,
+    #[prost(string, required, tag = "4")]
+    pub namespace: String,
+    /// 0: STRING (`payload_utf8`), 1: BINARY (`payload_binary`).
+    #[prost(int32, required, tag = "5")]
+    pub payload_type: i32,
+    #[prost(string, optional, tag = "6")]
+    pub payload_utf8: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub payload_binary: Option<Vec<u8>>,
+}
 
 /// A string message (protocol version 0, payload type STRING).
 pub fn text(source: &str, destination: &str, namespace: &str, payload: String) -> CastMessage {
@@ -75,6 +94,17 @@ mod tests {
             Some(msg)
         );
         Ok(())
+    }
+
+    /// The bytes of the field numbers and types of `cast_channel.proto`. A required field is also there with value 0.
+    #[test]
+    fn arc_004_wire_format_of_cast_message() {
+        let mut msg = text("s", "r", "n", "{}".into());
+        msg.payload_binary = Some(vec![0, 255]);
+        let want = b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x02{}\x3a\x02\x00\xff";
+        assert_eq!(encode(&msg)[..4], (want.len() as u32).to_be_bytes());
+        assert_eq!(&encode(&msg)[4..], want);
+        assert_eq!(prost::Message::decode(&want[..]).ok(), Some(msg));
     }
 
     #[tokio::test]

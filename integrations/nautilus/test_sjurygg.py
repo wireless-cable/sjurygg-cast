@@ -222,8 +222,8 @@ class ExtensionTest(unittest.TestCase):
         labels = [i.label for i in top.submenu.get_items()]
         # The added device is first. The name stays as the daemon sent it, except `_`, which would be a
         # mnemonic.
-        self.assertEqual(labels[:2], ["Busy — playing", "Desk — FCast"])
-        self.assertEqual(labels[2], HOSTILE.replace("_", "__") + " — Google Cast · playing")
+        self.assertEqual(labels[:3], ["Busy — playing", "Found on this network", "Desk — FCast"])
+        self.assertEqual(labels[3], HOSTILE.replace("_", "__") + " — Google Cast · playing")
 
     def test_fmi_003_added_device_is_first_and_shows_its_address(self):
         host = "tv." + "a" * 60 + ".lan"
@@ -239,11 +239,24 @@ class ExtensionTest(unittest.TestCase):
             "Living Room TV — FCast · 172.20.0.7 · playing",
             "No address — Google Cast",
             "z__z — " + host[:39] + "…",
+            "Found on this network",
             "! first — Google Cast",
             "Living Room TV — FCast",
         ])
         # The first row casts to the added device.
         self.assertEqual(self.menu.devices()[0][0], "manual:172.20.0.7:46899")
+
+    def test_fmi_003_row_between_added_and_found_devices(self):
+        added = [("manual:%d" % n, "TV", "cast", [], False) for n in range(2)]
+        found = [("cast:%d" % n, "TV", "cast", [], False) for n in range(2)]
+        for devices, index in ((added + found, 2), (added, None), (found, None)):
+            fake_call("SetDevices", GLib.Variant("(a(sssasb))", (devices,)))
+            (top,) = self.menu.get_file_items([MKV])
+            items = top.submenu.get_items()
+            off = [(n, i.label) for n, i in enumerate(items) if not i.sensitive]
+            self.assertEqual(off, [] if index is None else [(index, "Found on this network")])
+            self.assertEqual([bool(i.handlers) for i in items], [i.sensitive for i in items])
+            self.assertEqual(len({i.name for i in items}), len(items))
 
     def test_fmi_003_no_device_says_searching(self):
         fake_call("SetDevices", GLib.Variant("(a(sssasb))", ([],)))
@@ -276,7 +289,7 @@ class ExtensionTest(unittest.TestCase):
     def test_cast_sends_the_file_uris_and_the_device_id(self):
         before = len(fake_call("Calls", None, "(a(asss))"))
         (top,) = self.menu.get_file_items([MKV, TXT, REMOTE, FOLDER])
-        top.submenu.get_items()[2].activate()
+        top.submenu.get_items()[3].activate()
         self.assertTrue(spin_until(lambda: len(fake_call("Calls", None, "(a(asss))")) > before))
         uris, device, mode = fake_call("Calls", None, "(a(asss))")[-1]
         self.assertEqual((device, mode), ("cast:1", "ask"))
@@ -349,7 +362,7 @@ class ExtensionTest(unittest.TestCase):
         nemo = load_extension("Nemo", "nemo")
         self.assertIs(nemo.FM, sys.modules["gi.repository.Nemo"])
         (top,) = nemo.SjuryggMenu().get_file_items(object(), [MKV])
-        self.assertEqual(len(top.submenu.get_items()), 3)
+        self.assertEqual(len(top.submenu.get_items()), 4)
 
     def test_fmi_040_imports_only_gi_and_the_standard_library(self):
         with open(EXTENSION, encoding="utf-8") as f:

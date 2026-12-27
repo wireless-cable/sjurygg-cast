@@ -7,7 +7,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-google-cast-protocol = "0.1"
 prost = "0.14"
 serde_json = "1"
 thiserror = "2"

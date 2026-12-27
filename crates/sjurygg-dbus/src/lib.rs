@@ -120,7 +120,7 @@ const LABEL_ADDRESS_CHARS: usize = 40;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceRow {
     pub id: String,
-    /// Sanitised: no control or format characters, at most 64 characters (trust boundary B3).
+    /// Sanitised: no control or format characters, no run of blank characters, at most 64 characters (trust boundary B3).
     pub name: String,
     /// `cast`, `fcast` or `unknown`.
     pub protocol: String,
@@ -181,12 +181,16 @@ impl DeviceRow {
     pub fn sort_key(&self) -> (String, String) {
         (self.name.to_lowercase(), self.id.clone())
     }
+}
 
-    /// The order in the menus and the picker (REQ-FMI-003): the devices that the user added, then the discovered ones,
-    /// each group as [`Self::sort_key`].
-    pub fn menu_key(&self) -> (bool, (String, String)) {
-        (!self.is_manual(), self.sort_key())
-    }
+/// The two groups of the menus and the picker (REQ-FMI-003): the devices that the user added, then the discovered ones.
+/// Each group has the order of [`DeviceRow::sort_key`]. A separator is between them only when both have a device. The
+/// Python extension has the same rule.
+pub fn menu_groups(devices: &[DeviceRow]) -> [Vec<&DeviceRow>; 2] {
+    let mut all: Vec<&DeviceRow> = devices.iter().collect();
+    all.sort_by_cached_key(|d| d.sort_key());
+    let (added, found) = all.into_iter().partition(|d| d.is_manual());
+    [added, found]
 }
 
 /// The text of a protocol in `DeviceRow::protocol`.
